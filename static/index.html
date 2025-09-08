@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Solana Transaction Monitor</title>
+    <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Insert Panel -->
+        <div class="insert-panel">
+            <div class="insert-form">
+                <div class="form-group">
+                    <label>Address</label>
+                    <input type="text" id="addressInput" placeholder="Enter Solana address">
+                </div>
+                <div class="form-group">
+                    <label>Mother Address</label>
+                    <input type="text" id="motherAddressInput" placeholder="Enter mother address">
+                </div>
+                <div class="form-group">
+                    <label>Indicator</label>
+                    <div class="toggle-group">
+                        <input type="radio" id="good" name="indicator" value="Good" checked>
+                        <input type="radio" id="bad" name="indicator" value="Bad">
+                        <div class="toggle-switch" id="toggleSwitch">
+                            <div class="toggle-label good-label">Good</div>
+                            <div class="toggle-label bad-label">Bad</div>
+                            <div class="toggle-slider"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <button id="insertBtn" class="insert-btn">
+                        <span class="spinner" id="insertSpinner"></span>
+                        Insert
+                    </button>
+                    <button id="testBtn" class="test-btn">
+                        Test Address
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Display Panel -->
+        <div class="display-panel">
+            <div class="panel-header">
+                <h2>Transactions</h2>
+                <div class="search-group">
+                    <input type="text" id="searchInput" placeholder="Search addresses...">
+                    <button id="searchBtn" class="search-btn">Search</button>
+                </div>
+            </div>
+
+            <!-- Filters and Table -->
+            <div class="table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Address</th>
+                            <th>
+                                Last Active Time
+                                <div class="dropdown">
+                                    <button class="dropdown-btn" data-filter="time">▼</button>
+                                    <div class="dropdown-content">
+                                        <a href="#" data-filter="time" data-value="today">Today</a>
+                                        <a href="#" data-filter="time" data-value="week">Last 7 days</a>
+                                        <a href="#" data-filter="time" data-value="month">Last 30 days</a>
+                                        <a href="#" data-filter="time" data-value="all">All</a>
+                                    </div>
+                                </div>
+                            </th>
+                            <th>
+                                Human Indicator
+                                <div class="dropdown">
+                                    <button class="dropdown-btn" data-filter="indicator">▼</button>
+                                    <div class="dropdown-content">
+                                        <a href="#" data-filter="indicator" data-value="all">All</a>
+                                        <a href="#" data-filter="indicator" data-value="Good">Good only</a>
+                                        <a href="#" data-filter="indicator" data-value="Bad">Bad only</a>
+                                    </div>
+                                </div>
+                            </th>
+                            <th>
+                                Balance
+                                <div class="dropdown">
+                                    <button class="dropdown-btn" data-filter="balance">▼</button>
+                                    <div class="dropdown-content">
+                                        <a href="#" data-filter="balance" data-value="all">All amounts</a>
+                                        <a href="#" data-filter="balance" data-value="0-1">0-1 SOL</a>
+                                        <a href="#" data-filter="balance" data-value="1-10">1-10 SOL</a>
+                                        <a href="#" data-filter="balance" data-value="10+">10+ SOL</a>
+                                    </div>
+                                </div>
+                            </th>
+                            <th>
+                                Other
+                                <div class="dropdown">
+                                    <button class="dropdown-btn" data-filter="transaction">▼</button>
+                                    <div class="dropdown-content">
+                                        <a href="#" data-filter="transaction" data-value="all">All</a>
+                                        <a href="#" data-filter="transaction" data-value="sent">Sent only</a>
+                                        <a href="#" data-filter="transaction" data-value="received">Received only</a>
+                                    </div>
+                                </div>
+                            </th>
+                            <th>Mother Address</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dataTableBody">
+                        <!-- Dynamic content will be inserted here -->
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Pagination -->
+            <div class="pagination-container">
+                <div class="page-size-selector">
+                    <select id="pageSizeSelect">
+                        <option value="10">10 per page</option>
+                        <option value="25">25 per page</option>
+                        <option value="50">50 per page</option>
+                        <option value="100">100 per page</option>
+                    </select>
+                </div>
+                <div class="pagination" id="pagination">
+                    <!-- Dynamic pagination buttons -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading overlay -->
+    <div class="loading-overlay" id="loadingOverlay">
+        <div class="loading-spinner"></div>
+        <p>Processing...</p>
+    </div>
+
+    <!-- Notification -->
+    <div class="notification" id="notification">
+        <span id="notificationMessage"></span>
+        <button class="notification-close" id="notificationClose">×</button>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+</html>
