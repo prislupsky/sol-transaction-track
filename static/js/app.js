@@ -120,13 +120,18 @@ async function handleInsert() {
             
             if (result.status === 'completed' && result.data) {
                 const data = result.data;
-                const txInfo = data.last_transaction;
                 
-                if (txInfo && txInfo.amount > 0) {
-                    const direction = txInfo.is_sent ? 'Sent' : 'Received';
-                    showNotification(`✅ ${result.message}! Last transaction: ${direction} ${txInfo.amount.toFixed(6)} SOL`, 'success');
+                if (data.background_fetch === 'in_progress') {
+                    showNotification(`⚡ ${result.message}! Transaction data is being fetched in background...`, 'success');
                 } else {
-                    showNotification(`✅ ${result.message}! ${data.last_active_time}`, 'success');
+                    const txInfo = data.last_transaction;
+                    
+                    if (txInfo && txInfo.amount > 0) {
+                        const direction = txInfo.is_sent ? 'Sent' : 'Received';
+                        showNotification(`✅ ${result.message}! Last transaction: ${direction} ${txInfo.amount.toFixed(6)} SOL`, 'success');
+                    } else {
+                        showNotification(`✅ ${result.message}! ${data.last_active_time}`, 'success');
+                    }
                 }
             } else {
                 showNotification('Address processed successfully!', 'success');
@@ -269,6 +274,7 @@ async function loadData() {
             const data = await response.json();
             renderTable(data.data);
             renderPagination(data);
+            updateAddressCounts(data.stats);
         } else {
             console.error('Failed to load data');
             showNotification('Failed to load data', 'error');
@@ -277,6 +283,106 @@ async function loadData() {
         console.error('Error loading data:', error);
         showNotification(`Error loading data: ${error.message}`, 'error');
     }
+}
+
+// Convert timestamp to relative time format
+function formatRelativeTime(timeString) {
+    if (!timeString || timeString === 'N/A' || timeString === 'No active time' || timeString === 'No meaningful activity' || timeString === 'Fetching...') {
+        return timeString;
+    }
+    
+    try {
+        // Handle different date formats that might come from the database
+        let date;
+        
+        // Handle MM/DD HH:MM:SS format (from Solana service) - assume current year
+        if (timeString.match(/^\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/)) {
+            const currentYear = new Date().getFullYear();
+            const [datePart, timePart] = timeString.split(' ');
+            const [month, day] = datePart.split('/');
+            const [hour, minute, second] = timePart.split(':');
+            
+            // Create date with current year
+            date = new Date(currentYear, parseInt(month) - 1, parseInt(day), 
+                           parseInt(hour), parseInt(minute), parseInt(second));
+            
+            // If the date is in the future (next year scenario), use previous year
+            const now = new Date();
+            if (date > now) {
+                date = new Date(currentYear - 1, parseInt(month) - 1, parseInt(day), 
+                               parseInt(hour), parseInt(minute), parseInt(second));
+            }
+        }
+        // Try parsing as ISO string
+        else if (timeString.includes('T') || timeString.includes('Z')) {
+            date = new Date(timeString);
+        } 
+        // Try parsing as YYYY-MM-DD HH:MM:SS format
+        else if (timeString.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)) {
+            date = new Date(timeString.replace(' ', 'T'));
+        }
+        // Try parsing as YYYY-MM-DD format
+        else if (timeString.match(/^\d{4}-\d{2}-\d{2}$/)) {
+            date = new Date(timeString + 'T00:00:00');
+        }
+        // Fallback to direct parsing
+        else {
+            date = new Date(timeString);
+        }
+        
+        // Check if date is valid
+        if (isNaN(date.getTime())) {
+            console.warn('Invalid date format:', timeString);
+            return timeString;
+        }
+        
+        const now = new Date();
+        const diffMs = now - date;
+        
+        // Handle negative differences (future dates)
+        if (diffMs < 0) {
+            return timeString;
+        }
+        
+        const diffMinutes = Math.floor(diffMs / (1000 * 60));
+        const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+        const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+        
+        // If it's today (less than 24 hours ago)
+        if (diffDays === 0) {
+            if (diffMinutes < 1) {
+                return 'Just now';
+            } else if (diffMinutes < 60) {
+                return diffMinutes === 1 ? '1 min ago' : `${diffMinutes} mins ago`;
+            } else {
+                return diffHours === 1 ? '1 hr ago' : `${diffHours} hrs ago`;
+            }
+        }
+        // If it's yesterday or older
+        else {
+            return diffDays === 1 ? '1 day ago' : `${diffDays} days ago`;
+        }
+    } catch (error) {
+        console.error('Error parsing date:', timeString, error);
+        return timeString; // Return original if parsing fails
+    }
+}
+
+// Update address counts in the header
+function updateAddressCounts(stats) {
+    if (!stats) {
+        return;
+    }
+    
+    const goodCount = document.getElementById('goodCount');
+    const unsureCount = document.getElementById('unsureCount');
+    const badCount = document.getElementById('badCount');
+    const totalCount = document.getElementById('totalCount');
+    
+    if (goodCount) goodCount.textContent = `GOOD: ${stats.good || 0}`;
+    if (unsureCount) unsureCount.textContent = `UNSURE: ${stats.unsure || 0}`;
+    if (badCount) badCount.textContent = `BAD: ${stats.bad || 0}`;
+    if (totalCount) totalCount.textContent = `TOTAL: ${stats.total || 0}`;
 }
 
 // Render table
@@ -324,7 +430,7 @@ function renderTable(data) {
                         ${record.address}
                     </div>
                 </td>
-            <td>${record.last_active_time}</td>
+            <td title="${record.last_active_time}">${formatRelativeTime(record.last_active_time)}</td>
             <td>
                 <span class="indicator-badge ${record.indicator.toLowerCase()}">
                     ${record.indicator}
@@ -510,7 +616,7 @@ async function handleTestAddress() {
     
     // Show loading state
     testBtn.disabled = true;
-    testBtn.textContent = 'Testing...';
+    testBtn.textContent = 'Testing Address...';
     
     try {
         const response = await fetch(`/api/test-address/${address}`);
@@ -520,12 +626,7 @@ async function handleTestAddress() {
             
             if (result.status === 'success') {
                 const txInfo = result.last_transaction;
-                const message = `✅ Address Test Results:
-                
-Balance: ${result.balance.toFixed(4)} SOL
-Last Active: ${result.last_active_time}
-Last Transaction: ${txInfo.is_sent ? 'Sent' : 'Received'} ${txInfo.amount.toFixed(4)} SOL
-Counterpart: ${txInfo.counterpart_address.substring(0, 20)}...`;
+                const message = `✅ Test Success! Balance: ${result.balance.toFixed(4)} SOL | Last Active: ${result.last_active_time} | Last Transaction: ${txInfo.is_sent ? 'Sent' : 'Received'} ${txInfo.amount.toFixed(4)} SOL`;
                 
                 showNotification(message, 'success');
             } else {
@@ -577,9 +678,10 @@ async function deleteRecord(id) {
     }
 }
 
-// Indicator button setup
+// Multi-stage toggle button setup
 function setupToggleSwitch() {
-    const indicatorButtons = document.querySelectorAll('.indicator-btn');
+    const multiStageToggle = document.getElementById('multiStageToggle');
+    const toggleOptions = document.querySelectorAll('.toggle-option');
     const goodRadio = document.getElementById('good');
     const unsureRadio = document.getElementById('unsure');
     const badRadio = document.getElementById('bad');
@@ -587,43 +689,78 @@ function setupToggleSwitch() {
     // Set default to "Good"
     resetToggleToDefault();
     
-    // Add click handlers for indicator buttons
-    indicatorButtons.forEach(btn => {
-        btn.addEventListener('click', function() {
-            const value = this.getAttribute('data-value');
-            
-            // Remove active class from all buttons
-            indicatorButtons.forEach(b => b.classList.remove('active'));
-            
-            // Add active class to clicked button
-            this.classList.add('active');
-            
-            // Update radio buttons
-            goodRadio.checked = false;
-            unsureRadio.checked = false;
-            badRadio.checked = false;
-            
-            if (value === 'Good') {
-                goodRadio.checked = true;
-            } else if (value === 'Unsure') {
-                unsureRadio.checked = true;
-            } else if (value === 'Bad') {
-                badRadio.checked = true;
-            }
-        });
+    // Handle click on the toggle container
+    multiStageToggle.addEventListener('click', function(e) {
+        const rect = this.getBoundingClientRect();
+        const clickX = e.clientX - rect.left;
+        const sectionWidth = rect.width / 3;
+        
+        let selectedValue = 'Good';
+        let selectedIndex = 0;
+        
+        if (clickX < sectionWidth) {
+            selectedValue = 'Good';
+            selectedIndex = 0;
+        } else if (clickX < sectionWidth * 2) {
+            selectedValue = 'Unsure';
+            selectedIndex = 1;
+        } else {
+            selectedValue = 'Bad';
+            selectedIndex = 2;
+        }
+        
+        updateToggleState(selectedValue, selectedIndex);
     });
 }
 
-// Reset indicator buttons to default "Good" state
+// Update toggle state with smooth animation
+function updateToggleState(value, index) {
+    const multiStageToggle = document.getElementById('multiStageToggle');
+    const toggleOptions = document.querySelectorAll('.toggle-option');
+    const goodRadio = document.getElementById('good');
+    const unsureRadio = document.getElementById('unsure');
+    const badRadio = document.getElementById('bad');
+    
+    // Remove all state classes
+    multiStageToggle.classList.remove('good', 'unsure', 'bad');
+    toggleOptions.forEach(option => option.classList.remove('active'));
+    
+    // Add appropriate state class
+    if (value === 'Good') {
+        multiStageToggle.classList.add('good');
+        goodRadio.checked = true;
+        unsureRadio.checked = false;
+        badRadio.checked = false;
+    } else if (value === 'Unsure') {
+        multiStageToggle.classList.add('unsure');
+        goodRadio.checked = false;
+        unsureRadio.checked = true;
+        badRadio.checked = false;
+    } else if (value === 'Bad') {
+        multiStageToggle.classList.add('bad');
+        goodRadio.checked = false;
+        unsureRadio.checked = false;
+        badRadio.checked = true;
+    }
+    
+    // Update active option
+    toggleOptions[index].classList.add('active');
+}
+
+// Reset toggle to default "Good" state
 function resetToggleToDefault() {
-    const indicatorButtons = document.querySelectorAll('.indicator-btn');
+    const multiStageToggle = document.getElementById('multiStageToggle');
+    const toggleOptions = document.querySelectorAll('.toggle-option');
     const goodRadio = document.getElementById('good');
     const unsureRadio = document.getElementById('unsure');
     const badRadio = document.getElementById('bad');
     
     // Reset to "Good" state
-    indicatorButtons.forEach(btn => btn.classList.remove('active'));
-    document.querySelector('.indicator-btn.good').classList.add('active');
+    multiStageToggle.classList.remove('unsure', 'bad');
+    multiStageToggle.classList.add('good');
+    
+    toggleOptions.forEach(option => option.classList.remove('active'));
+    toggleOptions[0].classList.add('active'); // Good option
     
     goodRadio.checked = true;
     unsureRadio.checked = false;

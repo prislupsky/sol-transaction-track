@@ -15,6 +15,87 @@ class DatabaseService:
     """Service for database operations"""
     
     @staticmethod
+    async def insert_address_instant(address: str, indicator: str, mother_address: str) -> str:
+        """Insert address instantly with placeholder data for immediate UI response"""
+        try:
+            with DatabaseConnection() as cursor:
+                # Check if record exists
+                cursor.execute("SELECT id FROM transaction_log WHERE address = ?", (address,))
+                existing_record = cursor.fetchone()
+                
+                now = datetime.now().isoformat()
+                
+                if existing_record:
+                    # Update existing record with new indicator
+                    cursor.execute('''
+                        UPDATE transaction_log 
+                        SET indicator = ?, mother_address = ?, updated_at = ?,
+                            api_fetch_status = 'fetching'
+                        WHERE address = ?
+                    ''', (indicator.title(), mother_address, now, address))
+                    
+                    print(f"⚡ INSTANT updated: {address[:20]}...")
+                    return "updated"
+                else:
+                    # Insert new record with placeholder data
+                    cursor.execute('''
+                        INSERT INTO transaction_log 
+                        (address, last_active_time, indicator, current_money, status, mother_address, 
+                         last_transaction, updated_at, api_fetch_status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''', (address, "Fetching...", indicator.title(), 0.0, True, mother_address, 
+                          '{"is_sent": false, "amount": 0.0, "counterpart_address": "Fetching..."}', 
+                          now, 'fetching'))
+                    
+                    print(f"⚡ INSTANT inserted: {address[:20]}...")
+                    return "inserted"
+                    
+        except Exception as e:
+            print(f"❌ Instant insert error: {e}")
+            raise
+    
+    @staticmethod
+    async def update_address_with_real_data(address: str, balance: float, 
+                                          last_active_time: str, last_transaction: str) -> bool:
+        """Update address with real Solana data (called from background)"""
+        try:
+            from ..utils.helpers import determine_activity_level, calculate_cache_expiry
+            
+            with DatabaseConnection() as cursor:
+                now = datetime.now().isoformat()
+                activity_level = determine_activity_level(last_active_time)
+                cache_expires = calculate_cache_expiry(activity_level, "balance")
+                
+                cursor.execute('''
+                    UPDATE transaction_log 
+                    SET current_money = ?, last_active_time = ?, last_transaction = ?,
+                        last_api_fetch = ?, cache_expires = ?, activity_level = ?,
+                        api_fetch_status = 'success', updated_at = ?
+                    WHERE address = ?
+                ''', (balance, last_active_time, last_transaction, now, cache_expires, 
+                      activity_level, now, address))
+                
+                success = cursor.rowcount > 0
+                if success:
+                    print(f"🔄 Background updated: {address[:20]}... (Balance: {balance:.6f} SOL)")
+                
+                return success
+                
+        except Exception as e:
+            print(f"❌ Background update error: {e}")
+            # Mark as error in database
+            try:
+                with DatabaseConnection() as cursor:
+                    cursor.execute('''
+                        UPDATE transaction_log 
+                        SET api_fetch_status = 'error', updated_at = ?
+                        WHERE address = ?
+                    ''', (datetime.now().isoformat(), address))
+            except:
+                pass
+            raise
+    
+    @staticmethod
     async def insert_or_update_address(address: str, indicator: str, mother_address: str,
                                      balance: float, last_active_time: str, last_transaction: str) -> str:
         """Insert new address or update existing one"""
@@ -65,7 +146,7 @@ class DatabaseService:
         try:
             with DatabaseConnection() as cursor:
                 # Build query with filters (always include status = true)
-                where_conditions = ["status = 1"]
+                where_conditions = ["(status = TRUE OR status = 1)"]
                 params = []
                 
                 if search:
@@ -93,12 +174,24 @@ class DatabaseService:
                         params.append('%"is_sent": false%')
                 
                 if date_from:
-                    where_conditions.append("DATE(updated_at) >= ?")
-                    params.append(date_from)
+                    where_conditions.append('''
+                        CASE 
+                            WHEN last_active_time LIKE '__/__ __:__:__' THEN 
+                                DATE(datetime('2025-' || substr(last_active_time, 1, 2) || '-' || substr(last_active_time, 4, 2) || ' ' || substr(last_active_time, 7))) >= ?
+                            ELSE DATE(last_active_time) >= ?
+                        END
+                    ''')
+                    params.extend([date_from, date_from])
                     
                 if date_to:
-                    where_conditions.append("DATE(updated_at) <= ?")
-                    params.append(date_to)
+                    where_conditions.append('''
+                        CASE 
+                            WHEN last_active_time LIKE '__/__ __:__:__' THEN 
+                                DATE(datetime('2025-' || substr(last_active_time, 1, 2) || '-' || substr(last_active_time, 4, 2) || ' ' || substr(last_active_time, 7))) <= ?
+                            ELSE DATE(last_active_time) <= ?
+                        END
+                    ''')
+                    params.extend([date_to, date_to])
                 
                 where_clause = " WHERE " + " AND ".join(where_conditions)
                 
@@ -113,7 +206,17 @@ class DatabaseService:
                     SELECT id, address, last_active_time, indicator, current_money, status, 
                            mother_address, last_transaction, created_at, updated_at
                     FROM transaction_log{where_clause}
-                    ORDER BY updated_at DESC
+                    ORDER BY 
+                        CASE indicator 
+                            WHEN 'Good' THEN 1 
+                            WHEN 'Unsure' THEN 2 
+                            WHEN 'Bad' THEN 3 
+                        END,
+                        CASE 
+                            WHEN last_active_time LIKE '__/__ __:__:__' THEN 
+                                datetime('2025-' || substr(last_active_time, 1, 2) || '-' || substr(last_active_time, 4, 2) || ' ' || substr(last_active_time, 7))
+                            ELSE datetime(last_active_time)
+                        END DESC
                     LIMIT ? OFFSET ?
                 '''
                 cursor.execute(data_query, params + [page_size, offset])
@@ -138,12 +241,39 @@ class DatabaseService:
                 
                 total_pages = (total + page_size - 1) // page_size
                 
+                # Get count statistics for all active addresses (ignoring current filters)
+                stats_query = '''
+                    SELECT indicator, COUNT(*) 
+                    FROM transaction_log 
+                    WHERE (status = TRUE OR status = 1)
+                    GROUP BY indicator
+                '''
+                cursor.execute(stats_query)
+                stats_rows = cursor.fetchall()
+                
+                # Build statistics
+                stats = {"good": 0, "bad": 0, "unsure": 0, "total": 0}
+                for stat_row in stats_rows:
+                    indicator = stat_row[0]  # Keep original case from database
+                    count = stat_row[1]
+                    
+                    # Map database values (title case) to stats keys (lowercase)
+                    if indicator == "Good":
+                        stats["good"] = count
+                    elif indicator == "Bad":
+                        stats["bad"] = count  
+                    elif indicator == "Unsure":
+                        stats["unsure"] = count
+                    
+                    stats["total"] += count
+                
                 return {
                     "data": records,
                     "total": total,
                     "page": page,
                     "page_size": page_size,
-                    "total_pages": total_pages
+                    "total_pages": total_pages,
+                    "stats": stats
                 }
                 
         except Exception as e:
@@ -189,7 +319,7 @@ class DatabaseService:
                     cursor.execute('''
                         SELECT indicator, last_active_time, current_money 
                         FROM transaction_log 
-                        WHERE address = ? AND status = 1
+                        WHERE address = ? AND (status = TRUE OR status = 1)
                     ''', (address,))
                     
                     result = cursor.fetchone()
@@ -238,20 +368,20 @@ class DatabaseService:
         try:
             with DatabaseConnection() as cursor:
                 # Get total credits used
-                cursor.execute("SELECT SUM(api_credits_used) FROM transaction_log WHERE status = 1")
+                cursor.execute("SELECT SUM(api_credits_used) FROM transaction_log WHERE (status = TRUE OR status = 1)")
                 total_credits = cursor.fetchone()[0] or 0
                 
                 # Get usage by activity level
                 cursor.execute('''
                     SELECT activity_level, COUNT(*), SUM(api_credits_used), AVG(api_credits_used)
                     FROM transaction_log 
-                    WHERE status = 1
+                    WHERE (status = TRUE OR status = 1)
                     GROUP BY activity_level
                 ''')
                 usage_by_activity = cursor.fetchall()
                 
                 # Get cache hit rate
-                cursor.execute("SELECT api_fetch_status, COUNT(*) FROM transaction_log WHERE status = 1 GROUP BY api_fetch_status")
+                cursor.execute("SELECT api_fetch_status, COUNT(*) FROM transaction_log WHERE (status = TRUE OR status = 1) GROUP BY api_fetch_status")
                 cache_stats = cursor.fetchall()
                 
                 return {

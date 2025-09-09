@@ -41,6 +41,7 @@ class PaginatedResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    stats: Optional[dict] = None
 
 class BatchProcessingResult(BaseModel):
     address: str

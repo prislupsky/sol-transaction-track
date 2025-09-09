@@ -26,7 +26,7 @@ body {
     padding: 20px;
     margin-bottom: 20px;
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    height: 80px;
+    min-height: 80px;
     display: flex;
     align-items: center;
 }
@@ -68,150 +68,93 @@ body {
     box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
 }
 
-/* Indicator Button Group Styles */
+/* Multi-Stage Toggle Button Styles */
 .toggle-group {
     display: flex;
     align-items: center;
     gap: 10px;
 }
 
-.indicator-buttons {
-    display: flex;
-    border-radius: 6px;
-    overflow: hidden;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-
-.indicator-btn {
-    padding: 8px 16px;
-    border: none;
-    background: rgba(255, 255, 255, 0.2);
-    color: white;
-    font-weight: 600;
-    font-size: 12px;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    border-right: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.indicator-btn:last-child {
-    border-right: none;
-}
-
-.indicator-btn.good {
-    background: rgba(40, 167, 69, 0.3);
-}
-
-.indicator-btn.good.active {
-    background: #28A745;
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.2);
-}
-
-.indicator-btn.unsure {
-    background: rgba(255, 193, 7, 0.3);
-}
-
-.indicator-btn.unsure.active {
-    background: #FFC107;
-    color: #212529;
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.2);
-}
-
-.indicator-btn.bad {
-    background: rgba(220, 53, 69, 0.3);
-}
-
-.indicator-btn.bad.active {
-    background: #DC3545;
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.2);
-}
-
-.indicator-btn:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
-}
-
-.toggle-switch {
+.multi-stage-toggle {
     position: relative;
-    width: 110px;
-    height: 40px;
-    background: linear-gradient(135deg, #FD7E14 0%, #e8690b 100%);
-    border-radius: 20px;
-    cursor: pointer;
-    transition: all 0.3s ease;
+    width: 180px;
+    height: 36px;
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 18px;
     border: 2px solid rgba(255, 255, 255, 0.4);
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.1);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 12px;
-}
-
-.toggle-switch.good {
-    background: linear-gradient(135deg, #28A745 0%, #20c997 100%);
-}
-
-.toggle-label {
-    font-size: 12px;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.7);
-    z-index: 1;
-    transition: all 0.3s ease;
-    pointer-events: none;
-}
-
-.toggle-switch.good .good-label {
-    color: rgba(255, 255, 255, 1);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-}
-
-.toggle-switch:not(.good) .bad-label {
-    color: rgba(255, 255, 255, 1);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    cursor: pointer;
+    user-select: none;
+    overflow: hidden;
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.15), 0 3px 10px rgba(0, 0, 0, 0.2);
+    backdrop-filter: blur(10px);
 }
 
 .toggle-slider {
     position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 45px;
-    height: 30px;
-    background: linear-gradient(135deg, #ffffff 0%, #f8f9fa 100%);
-    border-radius: 15px;
-    transition: all 0.3s cubic-bezier(0.68, -0.55, 0.265, 1.55);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.8);
-    border: 1px solid rgba(0, 0, 0, 0.1);
+    top: 2px;
+    left: 2px;
+    width: 56px;
+    height: 28px;
+    background: linear-gradient(135deg, #28A745 0%, #20c997 100%);
+    border-radius: 14px;
+    transition: all 0.4s cubic-bezier(0.68, -0.55, 0.265, 1.55);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3), inset 0 1px 2px rgba(255, 255, 255, 0.3);
+    z-index: 2;
+    border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
-.toggle-switch.good .toggle-slider {
-    transform: translateX(54px);
+/* Default state is 'good' (no additional class needed) */
+.multi-stage-toggle.good .toggle-slider {
+    left: 2px;
+    background: linear-gradient(135deg, #28A745 0%, #20c997 100%);
 }
 
-.toggle-switch::before {
-    content: '';
-    position: absolute;
-    top: 6px;
-    left: 8px;
-    width: 14px;
-    height: 14px;
-    background: rgba(255, 255, 255, 0.4);
-    border-radius: 50%;
+.multi-stage-toggle.unsure .toggle-slider {
+    left: 62px;
+    background: linear-gradient(135deg, #FFC107 0%, #FFB300 100%);
+}
+
+.multi-stage-toggle.bad .toggle-slider {
+    left: 122px;
+    background: linear-gradient(135deg, #DC3545 0%, #C82333 100%);
+}
+
+.toggle-options {
+    position: relative;
+    display: flex;
+    height: 100%;
+    z-index: 1;
+}
+
+.toggle-option {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.6);
     transition: all 0.3s ease;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    pointer-events: none;
 }
 
-.toggle-switch.good::before {
-    left: 88px;
+.toggle-option.active {
+    color: white;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
 
-.toggle-switch:hover {
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(0, 0, 0, 0.15), 0 0 12px rgba(255, 255, 255, 0.3);
+.multi-stage-toggle:hover {
     transform: translateY(-1px);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.15), 0 5px 15px rgba(0, 0, 0, 0.25), 0 0 20px rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.6);
 }
 
-.toggle-switch:active .toggle-slider {
-    width: 40px;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4), inset 0 1px 2px rgba(255, 255, 255, 0.8);
+.multi-stage-toggle:active .toggle-slider {
+    transform: scale(0.95);
 }
+
 
 /* Hide radio inputs */
 .toggle-group input[type="radio"] {
@@ -231,7 +174,7 @@ body {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-width: 100px;
+    width: 100px;
     justify-content: center;
     margin-right: 10px;
 }
@@ -239,7 +182,7 @@ body {
 .test-btn {
     background: linear-gradient(135deg, #28A745 0%, #20c997 100%);
     color: white;
-    min-width: 80px;
+    width: 140px;
     border: 1px solid #20c997;
 }
 
@@ -296,9 +239,55 @@ body {
     align-items: center;
 }
 
+.header-left {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
 .panel-header h2 {
     font-size: 20px;
     font-weight: 600;
+    margin: 0;
+}
+
+.address-counts {
+    display: flex;
+    gap: 15px;
+    flex-wrap: wrap;
+}
+
+.count-item {
+    font-size: 12px;
+    padding: 4px 8px;
+    border-radius: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    transition: all 0.2s ease;
+}
+
+.count-item.good {
+    background: rgba(40, 167, 69, 0.3);
+    border-color: rgba(40, 167, 69, 0.5);
+}
+
+.count-item.unsure {
+    background: rgba(255, 193, 7, 0.3);
+    border-color: rgba(255, 193, 7, 0.5);
+}
+
+.count-item.bad {
+    background: rgba(220, 53, 69, 0.3);
+    border-color: rgba(220, 53, 69, 0.5);
+}
+
+.count-item.total {
+    background: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.4);
+    font-weight: 700;
 }
 
 .search-group {
@@ -483,6 +472,11 @@ body {
 .indicator-badge.good {
     background: #d4edda;
     color: #155724;
+}
+
+.indicator-badge.unsure {
+    background: #fff3cd;
+    color: #856404;
 }
 
 .indicator-badge.bad {
@@ -794,6 +788,20 @@ body {
         flex-direction: column;
         gap: 15px;
         align-items: stretch;
+    }
+    
+    .header-left {
+        align-items: stretch;
+    }
+    
+    .address-counts {
+        gap: 8px;
+        justify-content: center;
+    }
+    
+    .count-item {
+        font-size: 10px;
+        padding: 3px 6px;
     }
     
     .search-group {

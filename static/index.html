@@ -25,10 +25,13 @@
                         <input type="radio" id="good" name="indicator" value="Good" checked>
                         <input type="radio" id="unsure" name="indicator" value="Unsure">
                         <input type="radio" id="bad" name="indicator" value="Bad">
-                        <div class="indicator-buttons">
-                            <button type="button" class="indicator-btn good active" data-value="Good">Good</button>
-                            <button type="button" class="indicator-btn unsure" data-value="Unsure">Unsure</button>
-                            <button type="button" class="indicator-btn bad" data-value="Bad">Bad</button>
+                        <div class="multi-stage-toggle" id="multiStageToggle">
+                            <div class="toggle-slider"></div>
+                            <div class="toggle-options">
+                                <span class="toggle-option good active" data-value="Good">Good</span>
+                                <span class="toggle-option unsure" data-value="Unsure">Unsure</span>
+                                <span class="toggle-option bad" data-value="Bad">Bad</span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -47,7 +50,15 @@
         <!-- Display Panel -->
         <div class="display-panel">
             <div class="panel-header">
-                <h2>Transactions</h2>
+                <div class="header-left">
+                    <h2>Solana Address Tracker</h2>
+                    <div class="address-counts" id="addressCounts">
+                        <span class="count-item good" id="goodCount">Good: 0</span>
+                        <span class="count-item unsure" id="unsureCount">Unsure: 0</span>
+                        <span class="count-item bad" id="badCount">Bad: 0</span>
+                        <span class="count-item total" id="totalCount">Total: 0</span>
+                    </div>
+                </div>
                 <div class="search-group">
                     <input type="text" id="searchInput" placeholder="Search addresses...">
                     <button id="searchBtn" class="search-btn">Search</button>
@@ -79,6 +90,7 @@
                                     <div class="dropdown-content">
                                         <a href="#" data-filter="indicator" data-value="all">All</a>
                                         <a href="#" data-filter="indicator" data-value="Good">Good only</a>
+                                        <a href="#" data-filter="indicator" data-value="Unsure">Unsure only</a>
                                         <a href="#" data-filter="indicator" data-value="Bad">Bad only</a>
                                     </div>
                                 </div>
