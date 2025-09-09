@@ -102,30 +102,35 @@ async function handleInsert() {
     insertSpinner.classList.add('active');
     
     try {
-        // Convert single address to batch format
-        const batchData = {};
-        const addressItem = {
-            address: address,
-            mother_address: motherAddress || null
-        };
-        
-        if (indicator === "Good") {
-            batchData.good = [addressItem];
-        } else {
-            batchData.bad = [addressItem];
-        }
-        
-        const response = await fetch('/api/addresses/batch', {
+        // Use direct API endpoint for immediate processing
+        const response = await fetch('/api/address', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(batchData)
+            body: JSON.stringify({
+                address: address,
+                mother_address: motherAddress || null,
+                indicator: indicator.toLowerCase()
+            })
         });
         
         if (response.ok) {
             const result = await response.json();
-            showNotification('Address submitted for processing. Fetching Solana data...', 'success');
+            
+            if (result.status === 'completed' && result.data) {
+                const data = result.data;
+                const txInfo = data.last_transaction;
+                
+                if (txInfo && txInfo.amount > 0) {
+                    const direction = txInfo.is_sent ? 'Sent' : 'Received';
+                    showNotification(`✅ ${result.message}! Last transaction: ${direction} ${txInfo.amount.toFixed(6)} SOL`, 'success');
+                } else {
+                    showNotification(`✅ ${result.message}! ${data.last_active_time}`, 'success');
+                }
+            } else {
+                showNotification('Address processed successfully!', 'success');
+            }
             
             // Clear form and reset toggle
             addressInput.value = '';
@@ -572,39 +577,56 @@ async function deleteRecord(id) {
     }
 }
 
-// Toggle switch setup
+// Indicator button setup
 function setupToggleSwitch() {
-    const toggleSwitch = document.getElementById('toggleSwitch');
+    const indicatorButtons = document.querySelectorAll('.indicator-btn');
     const goodRadio = document.getElementById('good');
+    const unsureRadio = document.getElementById('unsure');
     const badRadio = document.getElementById('bad');
     
     // Set default to "Good"
     resetToggleToDefault();
     
-    toggleSwitch.addEventListener('click', function() {
-        if (toggleSwitch.classList.contains('good')) {
-            // Switch to bad
-            toggleSwitch.classList.remove('good');
-            badRadio.checked = true;
+    // Add click handlers for indicator buttons
+    indicatorButtons.forEach(btn => {
+        btn.addEventListener('click', function() {
+            const value = this.getAttribute('data-value');
+            
+            // Remove active class from all buttons
+            indicatorButtons.forEach(b => b.classList.remove('active'));
+            
+            // Add active class to clicked button
+            this.classList.add('active');
+            
+            // Update radio buttons
             goodRadio.checked = false;
-        } else {
-            // Switch to good
-            toggleSwitch.classList.add('good');
-            goodRadio.checked = true;
+            unsureRadio.checked = false;
             badRadio.checked = false;
-        }
+            
+            if (value === 'Good') {
+                goodRadio.checked = true;
+            } else if (value === 'Unsure') {
+                unsureRadio.checked = true;
+            } else if (value === 'Bad') {
+                badRadio.checked = true;
+            }
+        });
     });
 }
 
-// Reset toggle switch to default "Good" state
+// Reset indicator buttons to default "Good" state
 function resetToggleToDefault() {
-    const toggleSwitch = document.getElementById('toggleSwitch');
+    const indicatorButtons = document.querySelectorAll('.indicator-btn');
     const goodRadio = document.getElementById('good');
+    const unsureRadio = document.getElementById('unsure');
     const badRadio = document.getElementById('bad');
     
     // Reset to "Good" state
-    toggleSwitch.classList.add('good');
+    indicatorButtons.forEach(btn => btn.classList.remove('active'));
+    document.querySelector('.indicator-btn.good').classList.add('active');
+    
     goodRadio.checked = true;
+    unsureRadio.checked = false;
     badRadio.checked = false;
 }
 

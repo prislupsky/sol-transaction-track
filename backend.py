@@ -283,6 +283,15 @@ class BatchResponse(BaseModel):
     results: dict
     processing_info: dict
 
+class AddressLookupRequest(BaseModel):
+    addresses: List[str]
+
+class AddressLookupResponse(BaseModel):
+    good: List[str]
+    bad: List[str]
+    unsure: List[str]
+    summary: dict
+
 class AddressRecord(BaseModel):
     id: int
     address: str
@@ -795,6 +804,161 @@ def create_fallback_data(reason: str, balance: float = 0.0) -> tuple:
     }
     return balance, formatted_time, json.dumps(tx_info)
 
+async def fetch_solana_data_immediate(address: str) -> tuple:
+    """Fetch Solana data immediately without rate limiting (for direct API calls)"""
+    try:
+        if not is_valid_solana_address(address):
+            print(f"❌ Invalid address: {address}")
+            return create_fallback_data("Invalid address")
+        
+        print(f"⚡ IMMEDIATE fetch for {address[:20]}...")
+        
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            rpc_url = QUICKNODE_CONFIG["endpoint"]
+            headers = {'Content-Type': 'application/json'}
+            
+            # Get balance
+            balance_payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getBalance", 
+                "params": [address]
+            }
+            
+            balance = 0.0
+            async with session.post(rpc_url, json=balance_payload, headers=headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    if 'result' in data and 'value' in data['result']:
+                        balance = data['result']['value'] / 1000000000
+                        print(f"   💰 Balance: {balance:.9f} SOL")
+                    else:
+                        return create_fallback_data("Balance error")
+                else:
+                    return create_fallback_data("Balance request failed")
+            
+            # Get meaningful transactions
+            signatures_payload = {
+                "jsonrpc": "2.0",
+                "id": 2, 
+                "method": "getSignaturesForAddress",
+                "params": [address, {"limit": 20}]
+            }
+            
+            async with session.post(rpc_url, json=signatures_payload, headers=headers) as response:
+                if response.status == 200:
+                    sig_data = await response.json()
+                    
+                    if 'result' in sig_data and isinstance(sig_data['result'], list):
+                        signatures = sig_data['result']
+                        
+                        # Search for first meaningful transaction
+                        for sig_info in signatures:
+                            if sig_info.get('err') is None:
+                                block_time = sig_info.get('blockTime')
+                                if block_time:
+                                    tx_datetime = datetime.fromtimestamp(block_time)
+                                    days_ago = (datetime.now() - tx_datetime).days
+                                    
+                                    if days_ago <= 90:
+                                        # Check if meaningful immediately
+                                        tx_payload = {
+                                            "jsonrpc": "2.0",
+                                            "id": 3,
+                                            "method": "getTransaction",
+                                            "params": [sig_info['signature'], {"encoding": "json", "maxSupportedTransactionVersion": 0}]
+                                        }
+                                        
+                                        async with session.post(rpc_url, json=tx_payload, headers=headers) as tx_response:
+                                            if tx_response.status == 200:
+                                                tx_data = await tx_response.json()
+                                                
+                                                if 'result' in tx_data and tx_data['result']:
+                                                    # Quick meaningful check
+                                                    if await is_meaningful_quick(tx_data['result'], address):
+                                                        # Parse and return
+                                                        formatted_time = tx_datetime.strftime("%m/%d %H:%M:%S")
+                                                        tx_info = await parse_meaningful_transaction(tx_data['result'], address)
+                                                        print(f"   ✅ Found meaningful: {formatted_time}")
+                                                        return balance, formatted_time, json.dumps(tx_info)
+                        
+                        # No meaningful transactions found
+                        return balance, "No meaningful activity", json.dumps({
+                            "is_sent": False,
+                            "amount": 0.0,
+                            "counterpart_address": "No meaningful transactions"
+                        })
+                    else:
+                        return create_fallback_data("Invalid signatures", balance)
+                else:
+                    return create_fallback_data("Signatures failed", balance)
+                    
+    except Exception as e:
+        return create_fallback_data(f"Exception: {str(e)}")
+
+async def is_meaningful_quick(tx_result: dict, address: str) -> bool:
+    """Quick check if transaction is meaningful"""
+    try:
+        meta = tx_result.get('meta', {})
+        if meta.get('err'):
+            return False
+        
+        pre_balances = meta.get('preBalances', [])
+        post_balances = meta.get('postBalances', [])
+        account_keys = tx_result.get('transaction', {}).get('message', {}).get('accountKeys', [])
+        
+        for i, acc in enumerate(account_keys):
+            if acc == address and i < len(pre_balances) and i < len(post_balances):
+                balance_change = abs(post_balances[i] - pre_balances[i])
+                amount_sol = balance_change / 1000000000
+                return amount_sol >= 0.001
+        
+        return False
+    except:
+        return False
+
+async def parse_meaningful_transaction(tx_result: dict, address: str) -> dict:
+    """Parse meaningful transaction details"""
+    try:
+        meta = tx_result.get('meta', {})
+        pre_balances = meta.get('preBalances', [])
+        post_balances = meta.get('postBalances', [])
+        account_keys = tx_result.get('transaction', {}).get('message', {}).get('accountKeys', [])
+        
+        for i, acc in enumerate(account_keys):
+            if acc == address and i < len(pre_balances) and i < len(post_balances):
+                balance_change = post_balances[i] - pre_balances[i]
+                amount = abs(balance_change) / 1000000000
+                is_sent = balance_change < 0
+                
+                # Find counterpart
+                counterpart = "Unknown"
+                for j, (pre, post) in enumerate(zip(pre_balances, post_balances)):
+                    if j != i and abs(post - pre) > 1000000 and j < len(account_keys):
+                        counterpart = account_keys[j]
+                        break
+                
+                if counterpart == "Unknown":
+                    counterpart = "DeFi/Program"
+                
+                return {
+                    "is_sent": is_sent,
+                    "amount": amount,
+                    "counterpart_address": counterpart
+                }
+        
+        return {
+            "is_sent": False,
+            "amount": 0.0,
+            "counterpart_address": "Parse error"
+        }
+    except:
+        return {
+            "is_sent": False,
+            "amount": 0.0,
+            "counterpart_address": "Parse error"
+        }
+
 # Batch processing functions
 
 def generate_batch_id() -> str:
@@ -1210,28 +1374,188 @@ async def insert_addresses_batch(data: BatchInsert):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-# Legacy single address endpoint (for backward compatibility)
-@app.post("/api/addresses")
-async def insert_address(data: AddressInsert):
-    """Insert single address (legacy endpoint - redirects to batch)"""
+@app.post("/api/address")
+async def insert_address_direct(data: AddressInsert):
+    """Insert single address with immediate processing (no rate limiting delays)"""
     try:
-        # Convert single address to batch format
-        batch_data = BatchInsert()
+        print(f"🚀 Direct insert request for: {data.address[:20]}...")
         
-        address_item = BatchAddressItem(
-            address=data.address,
-            mother_address=data.mother_address
+        # Validate input
+        if not data.address:
+            raise HTTPException(status_code=400, detail="Address is required")
+        
+        if data.indicator not in ["good", "bad", "unsure"]:
+            raise HTTPException(status_code=400, detail="Indicator must be 'good', 'bad', or 'unsure'")
+        
+        # Use address as mother_address if not provided
+        mother_addr = data.mother_address if data.mother_address else data.address
+        
+        # Fetch data immediately (bypass rate limiting for direct requests)
+        balance, last_active_time, last_transaction = await fetch_solana_data_immediate(data.address)
+        
+        # Insert/Update database immediately
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        # Check if record exists
+        cursor.execute("SELECT id FROM transaction_log WHERE address = ?", (data.address,))
+        existing_record = cursor.fetchone()
+        
+        now = datetime.now().isoformat()
+        
+        if existing_record:
+            # Update existing record
+            cursor.execute('''
+                UPDATE transaction_log 
+                SET last_active_time = ?, indicator = ?, current_money = ?, 
+                    mother_address = ?, last_transaction = ?, updated_at = ?,
+                    last_api_fetch = ?, api_fetch_status = 'success', status = ?
+                WHERE address = ?
+            ''', (last_active_time, data.indicator.title(), balance, mother_addr, last_transaction, 
+                  now, now, True, data.address))
+            
+            print(f"✅ Updated existing record: {data.address[:20]}...")
+            operation = "updated"
+        else:
+            # Insert new record
+            cursor.execute('''
+                INSERT INTO transaction_log 
+                (address, last_active_time, indicator, current_money, status, mother_address, 
+                 last_transaction, updated_at, last_api_fetch, api_fetch_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (data.address, last_active_time, data.indicator.title(), balance, True, mother_addr, 
+                  last_transaction, now, now, 'success'))
+            
+            print(f"✅ Inserted new record: {data.address[:20]}...")
+            operation = "inserted"
+        
+        conn.commit()
+        conn.close()
+        
+        # Parse transaction for response
+        try:
+            tx_data = json.loads(last_transaction)
+        except:
+            tx_data = {"is_sent": False, "amount": 0.0, "counterpart_address": "Parse error"}
+        
+        return {
+            "message": f"Address {operation} successfully",
+            "status": "completed",
+            "data": {
+                "address": data.address,
+                "indicator": data.indicator.title(),
+                "mother_address": mother_addr,
+                "balance": balance,
+                "last_active_time": last_active_time,
+                "last_transaction": tx_data,
+                "operation": operation
+            }
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"❌ Direct insert error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/addresses/lookup", response_model=AddressLookupResponse)
+async def lookup_address_labels(data: AddressLookupRequest):
+    """Look up address labels from database and categorize by indicator"""
+    try:
+        print(f"🔍 Looking up labels for {len(data.addresses)} addresses...")
+        
+        # Initialize result categories
+        good_addresses = []
+        bad_addresses = []
+        unsure_addresses = []
+        found_count = 0
+        not_found_count = 0
+        
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        for address in data.addresses:
+            # Validate address format
+            if not is_valid_solana_address(address):
+                print(f"   ❌ Invalid address format: {address[:20]}... - adding to unsure")
+                unsure_addresses.append(address)
+                not_found_count += 1
+                continue
+            
+            # Search in database
+            cursor.execute('''
+                SELECT indicator, last_active_time, current_money 
+                FROM transaction_log 
+                WHERE address = ? AND status = 1
+            ''', (address,))
+            
+            result = cursor.fetchone()
+            
+            if result:
+                indicator, last_active_time, balance = result
+                found_count += 1
+                
+                # Categorize by indicator
+                if indicator.lower() == 'good':
+                    good_addresses.append(address)
+                    print(f"   ✅ Found GOOD: {address[:20]}... (Balance: {balance:.6f} SOL)")
+                elif indicator.lower() == 'bad':
+                    bad_addresses.append(address)
+                    print(f"   ❌ Found BAD: {address[:20]}... (Balance: {balance:.6f} SOL)")
+                else:  # unsure or other
+                    unsure_addresses.append(address)
+                    print(f"   ❓ Found UNSURE: {address[:20]}... (Balance: {balance:.6f} SOL)")
+            else:
+                # Address not found in database - add as unsure
+                not_found_count += 1
+                unsure_addresses.append(address)
+                print(f"   ❓ Not found: {address[:20]}... - adding as UNSURE")
+                
+                # Insert as unsure in database (immediate fetch)
+                try:
+                    balance, last_active_time, last_transaction = await fetch_solana_data_immediate(address)
+                    
+                    now = datetime.now().isoformat()
+                    cursor.execute('''
+                        INSERT INTO transaction_log 
+                        (address, last_active_time, indicator, current_money, status, mother_address, 
+                         last_transaction, updated_at, last_api_fetch, api_fetch_status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ''', (address, last_active_time, 'Unsure', balance, True, address, 
+                          last_transaction, now, now, 'success'))
+                    
+                    print(f"   ➕ Added as UNSURE: {address[:20]}... (Balance: {balance:.6f} SOL)")
+                    
+                except Exception as e:
+                    print(f"   ❌ Error adding unsure address {address[:20]}...: {e}")
+        
+        conn.commit()
+        conn.close()
+        
+        # Prepare response
+        response = AddressLookupResponse(
+            good=good_addresses,
+            bad=bad_addresses,
+            unsure=unsure_addresses,
+            summary={
+                "total_addresses": len(data.addresses),
+                "found_in_database": found_count,
+                "not_found_added_as_unsure": not_found_count,
+                "good_count": len(good_addresses),
+                "bad_count": len(bad_addresses),
+                "unsure_count": len(unsure_addresses)
+            }
         )
         
-        if data.indicator.lower() == "good":
-            batch_data.good = [address_item]
-        else:
-            batch_data.bad = [address_item]
+        print(f"📊 Lookup complete: {found_count} found, {not_found_count} added as unsure")
+        print(f"   🟢 Good: {len(good_addresses)}")
+        print(f"   🔴 Bad: {len(bad_addresses)}")
+        print(f"   🟡 Unsure: {len(unsure_addresses)}")
         
-        # Use batch endpoint
-        return await insert_addresses_batch(batch_data)
+        return response
         
     except Exception as e:
+        print(f"❌ Lookup error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 # Old function removed - now using unified batch processing

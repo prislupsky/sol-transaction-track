@@ -23,11 +23,12 @@
                     <label>Indicator</label>
                     <div class="toggle-group">
                         <input type="radio" id="good" name="indicator" value="Good" checked>
+                        <input type="radio" id="unsure" name="indicator" value="Unsure">
                         <input type="radio" id="bad" name="indicator" value="Bad">
-                        <div class="toggle-switch" id="toggleSwitch">
-                            <div class="toggle-label good-label">Good</div>
-                            <div class="toggle-label bad-label">Bad</div>
-                            <div class="toggle-slider"></div>
+                        <div class="indicator-buttons">
+                            <button type="button" class="indicator-btn good active" data-value="Good">Good</button>
+                            <button type="button" class="indicator-btn unsure" data-value="Unsure">Unsure</button>
+                            <button type="button" class="indicator-btn bad" data-value="Bad">Bad</button>
                         </div>
                     </div>
                 </div>
