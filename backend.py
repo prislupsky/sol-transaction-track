@@ -131,7 +131,7 @@ def init_database():
 class AddressInsert(BaseModel):
     address: str
     indicator: str
-    mother_address: str
+    mother_address: Optional[str] = None
 
 class AddressRecord(BaseModel):
     id: int
@@ -433,35 +433,60 @@ async def test_address(address: str):
 async def insert_address(data: AddressInsert):
     """Insert new address (async processing)"""
     try:
+        # Use address as mother_address if not provided
+        mother_addr = data.mother_address if data.mother_address else data.address
+        
         # Start background task to fetch Solana data and update database
-        asyncio.create_task(process_address_insert(data.address, data.indicator, data.mother_address))
+        asyncio.create_task(process_address_insert(data.address, data.indicator, mother_addr))
         
         return {"message": "Address submitted for processing", "status": "pending"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 async def process_address_insert(address: str, indicator: str, mother_address: str):
-    """Background task to process address insertion"""
+    """Background task to process address insertion with upsert logic"""
     try:
         # Fetch Solana data
         balance, last_active_time, last_transaction = await fetch_solana_data(address)
         
-        # Update database
+        # Update database with upsert logic
         conn = sqlite3.connect(DATABASE_PATH)
         cursor = conn.cursor()
         
-        cursor.execute('''
-            INSERT OR REPLACE INTO transaction_log 
-            (address, last_active_time, indicator, current_money, status, mother_address, last_transaction, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (address, last_active_time, indicator, balance, True, mother_address, last_transaction, datetime.now().isoformat()))
+        # Check if record exists
+        cursor.execute("SELECT id FROM transaction_log WHERE address = ?", (address,))
+        existing_record = cursor.fetchone()
+        
+        if existing_record:
+            # Update existing record
+            cursor.execute('''
+                UPDATE transaction_log 
+                SET last_active_time = ?, indicator = ?, current_money = ?, 
+                    mother_address = ?, last_transaction = ?, updated_at = ?, status = ?
+                WHERE address = ?
+            ''', (last_active_time, indicator, balance, mother_address, last_transaction, 
+                  datetime.now().isoformat(), True, address))
+            
+            print(f"✅ Updated existing record for address: {address}")
+            print(f"   💰 Balance: {balance} SOL")
+            print(f"   🔗 Mother address: {mother_address}")
+        else:
+            # Insert new record
+            cursor.execute('''
+                INSERT INTO transaction_log 
+                (address, last_active_time, indicator, current_money, status, mother_address, last_transaction, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (address, last_active_time, indicator, balance, True, mother_address, last_transaction, datetime.now().isoformat()))
+            
+            print(f"✅ Inserted new record for address: {address}")
+            print(f"   💰 Balance: {balance} SOL") 
+            print(f"   🔗 Mother address: {mother_address}")
         
         conn.commit()
         conn.close()
         
-        print(f"Successfully processed address: {address}")
     except Exception as e:
-        print(f"Error processing address {address}: {e}")
+        print(f"❌ Error processing address {address}: {e}")
 
 @app.get("/api/addresses", response_model=PaginatedResponse)
 async def get_addresses(

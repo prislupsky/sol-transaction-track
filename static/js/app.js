@@ -80,8 +80,8 @@ async function handleInsert() {
     const motherAddress = motherAddressInput.value.trim();
     const indicator = document.querySelector('input[name="indicator"]:checked')?.value;
     
-    if (!address || !motherAddress || !indicator) {
-        showNotification('Please fill in all fields and select an indicator', 'error');
+    if (!address || !indicator) {
+        showNotification('Please fill in address and select an indicator', 'error');
         return;
     }
     
@@ -91,7 +91,8 @@ async function handleInsert() {
         return;
     }
     
-    if (!isValidSolanaAddress(motherAddress)) {
+    // Validate mother address only if provided
+    if (motherAddress && !isValidSolanaAddress(motherAddress)) {
         showNotification('Please enter a valid mother address (32-44 characters, base58 encoded)', 'error');
         return;
     }
@@ -108,7 +109,7 @@ async function handleInsert() {
             },
             body: JSON.stringify({
                 address: address,
-                mother_address: motherAddress,
+                mother_address: motherAddress || null,
                 indicator: indicator
             })
         });
@@ -117,10 +118,10 @@ async function handleInsert() {
             const result = await response.json();
             showNotification('Address submitted for processing. Fetching Solana data...', 'success');
             
-            // Clear form
+            // Clear form and reset toggle
             addressInput.value = '';
             motherAddressInput.value = '';
-            document.querySelectorAll('input[name="indicator"]').forEach(radio => radio.checked = false);
+            resetToggleToDefault();
             
             // Force a data refresh after a short delay
             setTimeout(() => {
@@ -569,9 +570,7 @@ function setupToggleSwitch() {
     const badRadio = document.getElementById('bad');
     
     // Set default to "Good"
-    toggleSwitch.classList.add('good');
-    goodRadio.checked = true;
-    badRadio.checked = false;
+    resetToggleToDefault();
     
     toggleSwitch.addEventListener('click', function() {
         if (toggleSwitch.classList.contains('good')) {
@@ -586,6 +585,18 @@ function setupToggleSwitch() {
             badRadio.checked = false;
         }
     });
+}
+
+// Reset toggle switch to default "Good" state
+function resetToggleToDefault() {
+    const toggleSwitch = document.getElementById('toggleSwitch');
+    const goodRadio = document.getElementById('good');
+    const badRadio = document.getElementById('bad');
+    
+    // Reset to "Good" state
+    toggleSwitch.classList.add('good');
+    goodRadio.checked = true;
+    badRadio.checked = false;
 }
 
 // Dropdown setup with click behavior
