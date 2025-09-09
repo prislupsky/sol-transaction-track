@@ -19,6 +19,32 @@ class SolanaTransactionAPI:
             'Content-Type': 'application/json'
         })
     
+    def insert_single_address(self, address: str, indicator: str, mother_address: str = None) -> Dict:
+        """Insert single address using direct API"""
+        try:
+            response = self.session.post(
+                f"{self.base_url}/api/address",
+                json={
+                    "address": address,
+                    "indicator": indicator.lower(),
+                    "mother_address": mother_address
+                }
+            )
+            
+            if response.status_code == 200:
+                return response.json()
+            else:
+                return {
+                    "error": f"HTTP {response.status_code}",
+                    "detail": response.text
+                }
+                
+        except Exception as e:
+            return {
+                "error": "Request failed",
+                "detail": str(e)
+            }
+    
     def insert_batch(self, good_addresses: List[Dict] = None, bad_addresses: List[Dict] = None) -> Dict:
         """
         Insert multiple addresses using batch endpoint
@@ -61,10 +87,32 @@ class SolanaTransactionAPI:
                 "detail": str(e)
             }
     
+    def lookup_addresses(self, addresses: List[str]) -> Dict:
+        """Lookup address labels using the lookup API"""
+        try:
+            response = self.session.post(
+                f"{self.base_url}/api/addresses/lookup",
+                json={"addresses": addresses}
+            )
+            
+            if response.status_code == 200:
+                return response.json()
+            else:
+                return {
+                    "error": f"HTTP {response.status_code}",
+                    "detail": response.text
+                }
+                
+        except Exception as e:
+            return {
+                "error": "Request failed",
+                "detail": str(e)
+            }
+    
     def get_batch_status(self, batch_id: str) -> Dict:
         """Get status of a specific batch"""
         try:
-            response = self.session.get(f"{self.base_url}/api/admin/whitelist-status")
+            response = self.session.get(f"{self.base_url}/api/admin/api-usage")
             return response.json() if response.status_code == 200 else {"error": response.text}
         except Exception as e:
             return {"error": str(e)}
@@ -163,7 +211,41 @@ def main():
     ]
 
     
-    result = api.insert_batch(good_addresses=good_addresses)
+    # Use direct API for each address (more reliable)
+    print("📤 Inserting addresses using direct API...")
+    
+    results = []
+    for i, addr_data in enumerate(good_addresses):
+        print(f"   Processing {i+1}/{len(good_addresses)}: {addr_data['address'][:20]}...")
+        
+        result = api.insert_single_address(
+            address=addr_data['address'],
+            indicator='good',
+            mother_address=addr_data.get('mother_address')
+        )
+        
+        results.append(result)
+        
+        if result.get('status') == 'completed':
+            print(f"   ✅ Success: {result.get('message', 'Added successfully')}")
+        else:
+            print(f"   ❌ Error: {result.get('error', 'Unknown error')}")
+        
+        # Small delay between requests
+        time.sleep(0.2)
+    
+    # Summary
+    successful = sum(1 for r in results if r.get('status') == 'completed')
+    failed = len(results) - successful
+    
+    result = {
+        "summary": {
+            "total_submitted": len(good_addresses),
+            "successful": successful,
+            "failed": failed
+        },
+        "results": results
+    }
     
     print(f"📋 Batch ID: {result.get('batch_id', 'N/A')}")
     print(f"📊 Summary: {json.dumps(result.get('summary', {}), indent=2)}")
@@ -218,9 +300,90 @@ def example_trading_bot_integration():
     print(f"🤖 Trading bot batch: {result.get('batch_id')}")
     return result
 
+def test_direct_api():
+    """Test the direct API endpoint"""
+    print("\n" + "=" * 60)
+    print("🧪 Testing Direct API (/api/address)")
+    print("=" * 60)
+    
+    api = SolanaTransactionAPI()
+    
+    # Test single address insertion
+    test_address = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+    
+    print(f"📤 Testing direct insert: {test_address}")
+    
+    result = api.insert_single_address(
+        address=test_address,
+        indicator="good",
+        mother_address=None
+    )
+    
+    if result.get('status') == 'completed':
+        print("✅ Direct API test successful!")
+        data = result.get('data', {})
+        print(f"   Address: {data.get('address', 'N/A')}")
+        print(f"   Indicator: {data.get('indicator', 'N/A')}")
+        print(f"   Balance: {data.get('balance', 0):.6f} SOL")
+        print(f"   Last Activity: {data.get('last_active_time', 'N/A')}")
+        
+        tx_info = data.get('last_transaction', {})
+        if tx_info and tx_info.get('amount', 0) > 0:
+            direction = 'Sent' if tx_info.get('is_sent') else 'Received'
+            print(f"   Last Transaction: {direction} {tx_info.get('amount', 0):.6f} SOL")
+    else:
+        print("❌ Direct API test failed!")
+        print(f"   Error: {result.get('error', 'Unknown error')}")
+
+def test_lookup_api():
+    """Test the lookup API endpoint"""
+    print("\n" + "=" * 60)
+    print("🔍 Testing Lookup API (/api/addresses/lookup)")
+    print("=" * 60)
+    
+    api = SolanaTransactionAPI()
+    
+    # Test address lookup
+    test_addresses = [
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",  # Should be in database now
+        "11111111111111111111111111111112",              # System program
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"   # USDC (new)
+    ]
+    
+    print(f"📋 Looking up {len(test_addresses)} addresses...")
+    
+    result = api.lookup_addresses(test_addresses)
+    
+    if 'good' in result:
+        print("✅ Lookup API test successful!")
+        print(f"   🟢 Good: {len(result.get('good', []))} addresses")
+        print(f"   🔴 Bad: {len(result.get('bad', []))} addresses")
+        print(f"   🟡 Unsure: {len(result.get('unsure', []))} addresses")
+        
+        summary = result.get('summary', {})
+        print(f"   📊 Found in DB: {summary.get('found_in_database', 0)}")
+        print(f"   ➕ Added as unsure: {summary.get('not_found_added_as_unsure', 0)}")
+    else:
+        print("❌ Lookup API test failed!")
+        print(f"   Error: {result.get('error', 'Unknown error')}")
+
 if __name__ == "__main__":
     # Run examples
     main()
+    
+    # Test the direct API
+    test_direct_api()
+    
+    # Test the lookup API
+    test_lookup_api()
+    
+    print("\n" + "=" * 60)
+    print("🎉 All API Tests Complete!")
+    print("\n💡 Available APIs:")
+    print("   📝 Direct Insert: POST /api/address")
+    print("   🔍 Address Lookup: POST /api/addresses/lookup")
+    print("   📊 Get Addresses: GET /api/addresses")
+    print("   🛠️  Admin Usage: GET /api/admin/api-usage")
     
     # print("\n" + "=" * 60)
     # print("🔗 Additional Examples:")

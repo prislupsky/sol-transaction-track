@@ -72,7 +72,7 @@ async def lookup_address_labels(data: AddressLookupRequest):
         
         result = await DatabaseService.lookup_address_indicators(data.addresses)
         
-        print(f"📊 Lookup complete: {result['summary']['found_in_database']} found, {result['summary']['not_found_added_as_unsure']} added as unsure")
+        print(f"📊 Lookup complete: {result['summary']['found_in_database']} found, {result['summary']['not_found_ignored']} ignored")
         print(f"   🟢 Good: {result['summary']['good_count']}")
         print(f"   🔴 Bad: {result['summary']['bad_count']}")
         print(f"   🟡 Unsure: {result['summary']['unsure_count']}")

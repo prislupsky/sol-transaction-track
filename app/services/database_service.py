@@ -181,8 +181,7 @@ class DatabaseService:
                     # Validate address format
                     is_valid, validation_msg = validate_solana_address(address)
                     if not is_valid:
-                        print(f"   ❌ Invalid address format: {address[:20]}... - adding to unsure")
-                        unsure_addresses.append(address)
+                        print(f"   ❌ Invalid address format: {address[:20]}... - ignoring (invalid format)")
                         not_found_count += 1
                         continue
                     
@@ -210,37 +209,19 @@ class DatabaseService:
                             unsure_addresses.append(address)
                             print(f"   ❓ Found UNSURE: {address[:20]}... (Balance: {balance:.6f} SOL)")
                     else:
-                        # Address not found - add as unsure
+                        # Address not found in database - ignore it (don't add to response or database)
                         not_found_count += 1
-                        unsure_addresses.append(address)
-                        print(f"   ❓ Not found: {address[:20]}... - adding as UNSURE")
-                        
-                        # Insert as unsure in database
-                        try:
-                            balance, last_active_time, last_transaction = await fetch_solana_data_immediate(address)
-                            
-                            now = datetime.now().isoformat()
-                            cursor.execute('''
-                                INSERT INTO transaction_log 
-                                (address, last_active_time, indicator, current_money, status, mother_address, 
-                                 last_transaction, updated_at, last_api_fetch, api_fetch_status)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            ''', (address, last_active_time, 'Unsure', balance, True, address, 
-                                  last_transaction, now, now, 'success'))
-                            
-                            print(f"   ➕ Added as UNSURE: {address[:20]}... (Balance: {balance:.6f} SOL)")
-                            
-                        except Exception as e:
-                            print(f"   ❌ Error adding unsure address {address[:20]}...: {e}")
+                        print(f"   ❓ Not found: {address[:20]}... - ignoring (not in database)")
             
             return {
                 "good": good_addresses,
                 "bad": bad_addresses,
                 "unsure": unsure_addresses,
                 "summary": {
-                    "total_addresses": len(addresses),
+                    "total_addresses_requested": len(addresses),
                     "found_in_database": found_count,
-                    "not_found_added_as_unsure": not_found_count,
+                    "not_found_ignored": not_found_count,
+                    "total_addresses_returned": len(good_addresses) + len(bad_addresses) + len(unsure_addresses),
                     "good_count": len(good_addresses),
                     "bad_count": len(bad_addresses),
                     "unsure_count": len(unsure_addresses)

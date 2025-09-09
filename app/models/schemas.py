@@ -59,7 +59,7 @@ class AddressLookupResponse(BaseModel):
     good: List[str]
     bad: List[str]
     unsure: List[str]
-    summary: dict
+    summary: dict  # Contains: total_addresses_requested, found_in_database, not_found_ignored, etc.
 
 class DirectInsertResponse(BaseModel):
     message: str
