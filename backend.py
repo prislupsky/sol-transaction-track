@@ -1,8 +1,8 @@
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Set
 from contextlib import asynccontextmanager
 import sqlite3
 import asyncio
@@ -11,9 +11,98 @@ import json
 from datetime import datetime, timedelta
 import uvicorn
 import os
+import ipaddress
 
 # Database setup
 DATABASE_PATH = "transaction_log.db"
+CONFIG_FILE = ".config"
+
+# Global whitelist set
+ALLOWED_IPS: Set[str] = set()
+
+def load_ip_whitelist():
+    """Load IP whitelist from .config file"""
+    global ALLOWED_IPS
+    ALLOWED_IPS.clear()
+    
+    if not os.path.exists(CONFIG_FILE):
+        print("⚠️  No .config file found. Creating default config...")
+        with open(CONFIG_FILE, 'w') as f:
+            f.write("# IP Whitelist Configuration\n")
+            f.write("# Add one IP address per line\n")
+            f.write("127.0.0.1\n")
+            f.write("localhost\n")
+            f.write("::1\n")
+    
+    try:
+        with open(CONFIG_FILE, 'r') as f:
+            for line in f:
+                line = line.strip()
+                # Skip empty lines and comments
+                if not line or line.startswith('#'):
+                    continue
+                
+                # Handle localhost
+                if line.lower() == 'localhost':
+                    ALLOWED_IPS.add('127.0.0.1')
+                    ALLOWED_IPS.add('::1')
+                    continue
+                
+                # Handle CIDR notation
+                if '/' in line:
+                    try:
+                        network = ipaddress.ip_network(line, strict=False)
+                        # For CIDR, we'll store the network string
+                        ALLOWED_IPS.add(line)
+                    except ValueError:
+                        print(f"⚠️  Invalid CIDR notation: {line}")
+                        continue
+                else:
+                    # Handle individual IPs
+                    try:
+                        ip = ipaddress.ip_address(line)
+                        ALLOWED_IPS.add(str(ip))
+                    except ValueError:
+                        print(f"⚠️  Invalid IP address: {line}")
+                        continue
+        
+        print(f"🔒 Loaded {len(ALLOWED_IPS)} IP(s) to whitelist")
+        for ip in sorted(ALLOWED_IPS):
+            print(f"   ✅ {ip}")
+            
+    except Exception as e:
+        print(f"❌ Error loading IP whitelist: {e}")
+        # Default to localhost only if config fails
+        ALLOWED_IPS = {'127.0.0.1', '::1'}
+
+def is_ip_allowed(client_ip: str) -> bool:
+    """Check if client IP is in whitelist"""
+    if not ALLOWED_IPS:
+        return False
+    
+    # Handle localhost variations
+    if client_ip in ['127.0.0.1', '::1', 'localhost']:
+        return '127.0.0.1' in ALLOWED_IPS or '::1' in ALLOWED_IPS
+    
+    # Direct IP match
+    if client_ip in ALLOWED_IPS:
+        return True
+    
+    # Check CIDR networks
+    try:
+        client_addr = ipaddress.ip_address(client_ip)
+        for allowed in ALLOWED_IPS:
+            if '/' in allowed:
+                try:
+                    network = ipaddress.ip_network(allowed, strict=False)
+                    if client_addr in network:
+                        return True
+                except ValueError:
+                    continue
+    except ValueError:
+        pass
+    
+    return False
 
 def init_database():
     """Initialize SQLite database with required schema"""
@@ -256,6 +345,8 @@ async def lifespan(app: FastAPI):
     # Startup
     init_database()
     print("🚀 Database initialized successfully")
+    load_ip_whitelist()
+    print("🛡️  IP whitelist loaded successfully")
     yield
     # Shutdown (if needed)
     print("🔒 Application shutting down")
@@ -271,6 +362,53 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# IP Whitelisting Middleware
+@app.middleware("http")
+async def ip_whitelist_middleware(request: Request, call_next):
+    """Middleware to check if client IP is whitelisted"""
+    # Get client IP
+    client_ip = request.client.host if request.client else "unknown"
+    
+    # Handle forwarded headers (for reverse proxies)
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        client_ip = forwarded_for.split(",")[0].strip()
+    
+    # Check if IP is allowed
+    if not is_ip_allowed(client_ip):
+        print(f"🚫 Blocked access from IP: {client_ip}")
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access denied. IP {client_ip} is not whitelisted."
+        )
+    
+    print(f"✅ Allowed access from IP: {client_ip}")
+    response = await call_next(request)
+    return response
+
+# Admin endpoint to reload IP whitelist
+@app.post("/api/admin/reload-whitelist")
+async def reload_whitelist():
+    """Reload IP whitelist from .config file"""
+    try:
+        load_ip_whitelist()
+        return {
+            "message": "IP whitelist reloaded successfully",
+            "allowed_ips": list(ALLOWED_IPS),
+            "count": len(ALLOWED_IPS)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to reload whitelist: {str(e)}")
+
+@app.get("/api/admin/whitelist-status")
+async def get_whitelist_status():
+    """Get current IP whitelist status"""
+    return {
+        "allowed_ips": list(ALLOWED_IPS),
+        "count": len(ALLOWED_IPS),
+        "config_file": CONFIG_FILE
+    }
 
 @app.get("/api/test-address/{address}")
 async def test_address(address: str):

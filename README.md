@@ -1,181 +1,176 @@
 # 🚀 Solana Transaction Monitor
 
-A real-time web application for monitoring Solana wallet addresses with transaction tracking, balance monitoring, and advanced filtering capabilities.
+A secure web application for monitoring Solana cryptocurrency addresses with real-time data fetching and IP whitelisting protection.
 
 ## ✨ Features
 
-- **Real-time Solana Integration** - Fetches live data using official Solana RPC API
-- **Async Operations** - Non-blocking UI with background processing
-- **Advanced Filtering** - Filter by time, indicator, balance, transaction type
-- **Auto-refresh** - Updates every 5 seconds automatically
-- **Responsive Design** - Works on desktop and mobile devices
-- **Address Validation** - Client and server-side Solana address validation
-- **Test Functionality** - Test addresses before adding them
+- **Real-time Monitoring**: Track Solana address balances and transactions
+- **Secure Access**: IP whitelisting for controlled access
+- **Modern UI**: Responsive web interface with filtering and pagination
+- **Click-to-Copy**: Easy address copying functionality
+- **Auto-refresh**: Automatic data updates every 5 seconds
+- **Transaction Details**: View last transaction information
+- **Multiple Filters**: Filter by indicator, balance, transaction type, and date
 
-## 🛠️ Setup Instructions
+## 🛡️ Security
 
-### 1. Install Dependencies
+- **IP Whitelisting**: Only authorized IP addresses can access the application
+- **Configuration File**: Simple `.config` file for managing allowed IPs
+- **Real-time Blocking**: Unauthorized access attempts are blocked and logged
 
-```bash
-# Install Python packages
-pip install -r requirements.txt
+## 📋 Requirements
+
+- Python 3.7+
+- FastAPI
+- Uvicorn
+- aiohttp
+- SQLite (included with Python)
+
+## 🚀 Quick Start
+
+1. **Clone or download the project**
+2. **Install dependencies**:
+   ```bash
+   pip install fastapi uvicorn aiohttp
+   ```
+3. **Configure IP whitelist** (edit `.config`):
+   ```
+   127.0.0.1
+   localhost
+   # Add your IP addresses here
+   ```
+4. **Run the server**:
+   ```bash
+   python backend.py
+   ```
+5. **Open your browser**: `http://localhost:8000`
+
+## 🔧 Configuration
+
+### IP Whitelist (`.config`)
+
+Add allowed IP addresses one per line:
+
+```
+# Local development
+127.0.0.1
+localhost
+::1
+
+# Specific IPs
+192.168.1.100
+10.0.0.50
+
+# Network ranges (CIDR)
+192.168.1.0/24
+10.0.0.0/8
 ```
 
-### 2. Run the Application
+## 📊 Usage
 
-```bash
-# Start the server
-python backend.py
+### Adding Addresses
+
+1. Enter Solana address in the input field
+2. Enter mother address for reference
+3. Select Good/Bad indicator
+4. Click "Insert" to add to monitoring
+
+### Monitoring Features
+
+- **Auto-refresh**: Data updates every 5 seconds
+- **Filtering**: Use dropdown filters to narrow results
+- **Search**: Search by address
+- **Pagination**: Navigate through multiple records
+- **Actions**: Open in SolScan, GmGn, or delete records
+
+### Click-to-Copy
+
+- Click any address in the table to copy it to clipboard
+- Notification confirms successful copy
+
+## 🔒 Admin Endpoints
+
+- **Check whitelist**: `GET /api/admin/whitelist-status`
+- **Reload whitelist**: `POST /api/admin/reload-whitelist`
+
+## 📁 Project Structure
+
+```
+transaction_log/
+├── .config                 # IP whitelist configuration
+├── backend.py             # FastAPI backend server
+├── transaction_log.db     # SQLite database
+└── static/               # Frontend files
+    ├── index.html        # Main UI
+    ├── css/styles.css    # Styling
+    └── js/app.js         # Frontend logic
 ```
 
-### 3. Access the Application
+## 🛠️ Development
 
-Open your browser and navigate to: `http://localhost:8000`
+### Database Schema
 
-## 🔧 API Endpoints
-
-- `GET /` - Main application interface
-- `POST /api/addresses` - Add new address for monitoring
-- `GET /api/addresses` - Get paginated addresses with filters
-- `PUT /api/addresses/{id}/status` - Soft delete address
-- `GET /api/test-address/{address}` - Test Solana address integration
-
-## 🧪 Testing the Application
-
-### Sample Solana Addresses for Testing
-
-You can use these real Solana addresses to test the application:
-
-1. **Solana Foundation Treasury**
-   ```
-   3FFaheyqtyAXZSYxDzsr5CVKvJuvZD1WE1VEsBtDbRqB
-   ```
-
-2. **Popular Solana Address**
-   ```
-   9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM
-   ```
-
-3. **Another Active Address**
-   ```
-   DCAKxn5PFNN1mBREPWGdk1RXg5aVH9rPErLfBFEi2Emb
-   ```
-
-### How to Test
-
-1. **Test Address Feature**:
-   - Enter a Solana address in the "Address" field
-   - Click "Test Address" button
-   - View the results in the notification
-
-2. **Add Address**:
-   - Fill in Address, Mother Address, and select G/B indicator
-   - Click "Insert" button
-   - Data will appear in the table after processing
-
-3. **Use Filters**:
-   - Click dropdown arrows (▼) in table headers
-   - Select filter options
-   - Table updates automatically
-
-## 🏗️ Architecture
-
-### Backend (FastAPI)
-- **FastAPI** - High-performance async web framework
-- **SQLite** - Local database for storing address records
-- **Solana RPC API** - Official Solana blockchain API integration
-- **Async Processing** - Background tasks for blockchain data fetching
-
-### Frontend (Custom HTML/CSS/JS)
-- **Vanilla JavaScript** - No external dependencies
-- **Custom CSS** - Blue theme with responsive design
-- **Real-time Updates** - Auto-refresh and async operations
-- **Advanced UI** - Dropdown filters, pagination, notifications
-
-## 📊 Database Schema
+The application uses SQLite with the following schema:
 
 ```sql
 CREATE TABLE transaction_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    address TEXT UNIQUE NOT NULL,
-    last_active_time TEXT NOT NULL,
-    indicator TEXT NOT NULL,
-    current_money REAL NOT NULL DEFAULT 0.0,
-    status BOOLEAN NOT NULL DEFAULT TRUE,
-    mother_address TEXT NOT NULL,
-    last_transaction TEXT NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-)
+    address TEXT NOT NULL,
+    last_active_time TEXT,
+    indicator TEXT,
+    current_money REAL,
+    status BOOLEAN DEFAULT 1,
+    mother_address TEXT,
+    last_transaction TEXT
+);
 ```
 
-## 🔄 API Integration
+### API Endpoints
 
-The application uses the **official Solana RPC API** at `https://api.mainnet-beta.solana.com` with these methods:
+- `GET /` - Main web interface
+- `GET /api/addresses` - Get paginated address list
+- `POST /api/addresses` - Add new address
+- `PUT /api/addresses/{id}/status` - Update address status
+- `GET /api/test-address/{address}` - Test Solana API integration
 
-- `getBalance` - Fetch account balance in lamports
-- `getSignaturesForAddress` - Get recent transaction signatures
-- `getTransaction` - Get detailed transaction information
+## 🌐 Solana Integration
 
-### Fallback Handling
+The application fetches real-time data from Solana's mainnet RPC:
+- Balance information
+- Last transaction details
+- Transaction history
+- Address validation
 
-If the Solana API is unavailable, the application provides demo data to ensure functionality continues.
+## 🚨 Security Notes
 
-## 🎯 Key Features Explained
+1. **Default Security**: Only localhost access allowed by default
+2. **Production Setup**: Add your production IPs to `.config`
+3. **Monitoring**: Check server logs for blocked access attempts
+4. **Regular Updates**: Keep IP whitelist current
 
-### Insert Panel
-- **Address**: Solana wallet address to monitor
-- **Mother Address**: Reference/parent address
-- **G/B Toggle**: Good/Bad indicator for the address
-- **Insert Button**: Submits for async processing
-- **Test Button**: Tests address without saving
+## 🔧 Troubleshooting
 
-### Display Panel
-- **Auto-refresh**: Updates every 5 seconds
-- **Filtering**: Dropdown filters for all columns except address/mother address
-- **Search**: Real-time address search
-- **Pagination**: Configurable page sizes (10/25/50/100)
-- **Actions**: S, G (placeholders), D (delete/deactivate)
+### Access Denied (403)
+- Check your IP: `curl ipinfo.io/ip`
+- Add your IP to `.config`
+- Reload whitelist: `POST /api/admin/reload-whitelist`
 
-### Status Management
-- Only shows active records (`status = true`)
-- Delete button sets `status = false` (soft delete)
-- Records are preserved in database but hidden from UI
+### Database Issues
+- Database is created automatically on first run
+- Located at `transaction_log.db`
+- Use SQLite browser to inspect data
 
-## 🚦 Error Handling
+### API Issues
+- Check Solana RPC connectivity
+- Verify address format (base58)
+- Monitor server logs for errors
 
-- **Address Validation**: Client and server-side validation
-- **API Failures**: Graceful fallback with demo data
-- **Network Errors**: User-friendly error messages
-- **Rate Limiting**: Handles Solana RPC rate limits
+## 📝 License
 
-## 🔒 Security Features
-
-- **Input Validation**: Validates Solana address format
-- **SQL Injection Protection**: Uses parameterized queries
-- **CORS Configuration**: Properly configured for web access
-- **Error Sanitization**: Doesn't expose sensitive error details
-
-## 📱 Responsive Design
-
-The application is fully responsive and works on:
-- Desktop computers
-- Tablets
-- Mobile phones
-- Various screen sizes and orientations
-
-## 🎨 UI/UX Features
-
-- **Loading States**: Spinners and progress indicators
-- **Notifications**: Success/error message system
-- **Hover Effects**: Interactive button and table row effects
-- **Clean Design**: Professional blue theme
-- **Accessibility**: Keyboard navigation and screen reader friendly
+This project is for educational and personal use.
 
 ---
 
-## 🚀 Ready to Use!
-
-The application is fully functional and ready for production use. Start the server and begin monitoring your Solana addresses!
-
-For questions or issues, check the console logs for debugging information.
+🔗 **Solana Mainnet RPC**: `https://api.mainnet-beta.solana.com`
+🔍 **SolScan**: `https://solscan.io`
+📊 **GmGn**: `https://gmgn.ai`
