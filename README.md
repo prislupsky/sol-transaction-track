@@ -31,7 +31,7 @@ A secure web application for monitoring Solana cryptocurrency addresses with rea
 1. **Clone or download the project**
 2. **Install dependencies**:
    ```bash
-   pip install fastapi uvicorn aiohttp
+   pip install -r requirements.txt
    ```
 3. **Configure IP whitelist** (edit `.config`):
    ```
@@ -41,7 +41,7 @@ A secure web application for monitoring Solana cryptocurrency addresses with rea
    ```
 4. **Run the server**:
    ```bash
-   python backend.py
+   python run.py
    ```
 5. **Open your browser**: `http://localhost:8000`
 
@@ -97,13 +97,40 @@ localhost
 
 ```
 transaction_log/
-├── .config                 # IP whitelist configuration
-├── backend.py             # FastAPI backend server
-├── transaction_log.db     # SQLite database
-└── static/               # Frontend files
-    ├── index.html        # Main UI
-    ├── css/styles.css    # Styling
-    └── js/app.js         # Frontend logic
+├── app/                          # Main application package
+│   ├── config/                   # Configuration management
+│   │   ├── settings.py           # App settings and QuickNode config
+│   │   └── security.py           # IP whitelist management
+│   ├── models/                   # Data models
+│   │   ├── database.py           # Database schema and connections
+│   │   └── schemas.py            # Pydantic request/response models
+│   ├── services/                 # Business logic services
+│   │   ├── solana_service.py     # Solana API integration
+│   │   ├── database_service.py   # Database operations
+│   │   ├── cache_service.py      # Caching logic
+│   │   └── background_service.py # Background worker
+│   ├── api/                      # API routes
+│   │   ├── addresses.py          # Address endpoints
+│   │   ├── admin.py              # Admin endpoints
+│   │   └── middleware.py         # Custom middleware
+│   ├── utils/                    # Utility functions
+│   │   ├── validators.py         # Address validation
+│   │   ├── rate_limiter.py       # Rate limiting logic
+│   │   └── helpers.py            # Common helpers
+│   └── main.py                   # FastAPI app initialization
+├── static/                       # Frontend files
+│   ├── index.html                # Main UI
+│   ├── css/styles.css            # Styling
+│   └── js/app.js                 # Frontend logic
+├── scripts/                      # Utility scripts
+│   ├── batch_insert_example.py   # API usage examples
+│   ├── monitor_api_usage.py      # Usage monitoring
+│   └── service management scripts
+├── .config                       # IP whitelist configuration
+├── transaction_log.db            # SQLite database
+├── requirements.txt              # Python dependencies
+├── run.py                        # Application entry point
+└── README.md                     # Documentation
 ```
 
 ## 🛠️ Development
