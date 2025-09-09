@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 import uvicorn
 import os
 import ipaddress
+import uuid
 
 # Database setup
 DATABASE_PATH = "transaction_log.db"
@@ -361,8 +362,6 @@ def create_fallback_data(reason: str, balance: float = 0.0) -> tuple:
     return demo_balance, formatted_time, json.dumps(tx_info)
 
 # Batch processing functions
-import uuid
-from datetime import datetime
 
 def generate_batch_id() -> str:
     """Generate unique batch ID"""
