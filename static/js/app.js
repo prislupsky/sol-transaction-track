@@ -102,16 +102,25 @@ async function handleInsert() {
     insertSpinner.classList.add('active');
     
     try {
-        const response = await fetch('/api/addresses', {
+        // Convert single address to batch format
+        const batchData = {};
+        const addressItem = {
+            address: address,
+            mother_address: motherAddress || null
+        };
+        
+        if (indicator === "Good") {
+            batchData.good = [addressItem];
+        } else {
+            batchData.bad = [addressItem];
+        }
+        
+        const response = await fetch('/api/addresses/batch', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({
-                address: address,
-                mother_address: motherAddress || null,
-                indicator: indicator
-            })
+            body: JSON.stringify(batchData)
         });
         
         if (response.ok) {

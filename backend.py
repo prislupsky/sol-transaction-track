@@ -133,6 +133,27 @@ class AddressInsert(BaseModel):
     indicator: str
     mother_address: Optional[str] = None
 
+class BatchAddressItem(BaseModel):
+    address: str
+    mother_address: Optional[str] = None
+
+class BatchInsert(BaseModel):
+    good: Optional[List[BatchAddressItem]] = []
+    bad: Optional[List[BatchAddressItem]] = []
+
+class BatchProcessingResult(BaseModel):
+    address: str
+    status: str
+    mother_address: Optional[str]
+    validation: str
+    error: Optional[str] = None
+
+class BatchResponse(BaseModel):
+    batch_id: str
+    summary: dict
+    results: dict
+    processing_info: dict
+
 class AddressRecord(BaseModel):
     id: int
     address: str
@@ -339,6 +360,117 @@ def create_fallback_data(reason: str, balance: float = 0.0) -> tuple:
     demo_balance = balance if balance > 0 else 5.42
     return demo_balance, formatted_time, json.dumps(tx_info)
 
+# Batch processing functions
+import uuid
+from datetime import datetime
+
+def generate_batch_id() -> str:
+    """Generate unique batch ID"""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    unique_id = str(uuid.uuid4())[:8]
+    return f"batch_{timestamp}_{unique_id}"
+
+def validate_solana_address(address: str) -> tuple[bool, str]:
+    """Validate Solana address and return status"""
+    if not address:
+        return False, "Address is required"
+    
+    if not is_valid_solana_address(address):
+        return False, "Invalid Solana address format"
+    
+    return True, "Valid"
+
+async def process_batch_addresses(batch_data: BatchInsert, batch_id: str):
+    """Process batch of addresses in background"""
+    results = {"good": [], "bad": []}
+    
+    # Process good addresses
+    if batch_data.good:
+        for item in batch_data.good:
+            result = await process_single_address(item.address, "Good", item.mother_address, batch_id)
+            results["good"].append(result)
+    
+    # Process bad addresses  
+    if batch_data.bad:
+        for item in batch_data.bad:
+            result = await process_single_address(item.address, "Bad", item.mother_address, batch_id)
+            results["bad"].append(result)
+    
+    print(f"🎯 Batch {batch_id} processing completed")
+    return results
+
+async def process_single_address(address: str, indicator: str, mother_address: Optional[str], batch_id: str) -> dict:
+    """Process single address within batch"""
+    try:
+        # Validate address
+        is_valid, validation_msg = validate_solana_address(address)
+        if not is_valid:
+            print(f"❌ Skipped invalid address in {batch_id}: {address} - {validation_msg}")
+            return {
+                "address": address,
+                "status": "skipped",
+                "mother_address": None,
+                "validation": "invalid",
+                "error": validation_msg
+            }
+        
+        # Use address as mother_address if not provided
+        final_mother_address = mother_address if mother_address else address
+        
+        # Fetch Solana data
+        balance, last_active_time, last_transaction = await fetch_solana_data(address)
+        
+        # Update database
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        # Check if record exists
+        cursor.execute("SELECT id FROM transaction_log WHERE address = ?", (address,))
+        existing_record = cursor.fetchone()
+        
+        if existing_record:
+            # Update existing record
+            cursor.execute('''
+                UPDATE transaction_log 
+                SET last_active_time = ?, indicator = ?, current_money = ?, 
+                    mother_address = ?, last_transaction = ?, updated_at = ?, status = ?
+                WHERE address = ?
+            ''', (last_active_time, indicator, balance, final_mother_address, last_transaction, 
+                  datetime.now().isoformat(), True, address))
+            
+            print(f"✅ Updated existing record in {batch_id}: {address}")
+        else:
+            # Insert new record
+            cursor.execute('''
+                INSERT INTO transaction_log 
+                (address, last_active_time, indicator, current_money, status, mother_address, last_transaction, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (address, last_active_time, indicator, balance, True, final_mother_address, last_transaction, datetime.now().isoformat()))
+            
+            print(f"✅ Inserted new record in {batch_id}: {address}")
+        
+        conn.commit()
+        conn.close()
+        
+        return {
+            "address": address,
+            "status": "completed",
+            "mother_address": final_mother_address,
+            "validation": "valid",
+            "balance": balance,
+            "last_transaction": json.loads(last_transaction)
+        }
+        
+    except Exception as e:
+        print(f"❌ Error processing address {address} in {batch_id}: {e}")
+        return {
+            "address": address,
+            "status": "failed",
+            "mother_address": mother_address,
+            "validation": "valid",
+            "error": str(e)
+        }
+
 # Lifespan event handler (replaces deprecated on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -429,64 +561,124 @@ async def test_address(address: str):
             "status": "error"
         }
 
-@app.post("/api/addresses")
-async def insert_address(data: AddressInsert):
-    """Insert new address (async processing)"""
+@app.post("/api/addresses/batch")
+async def insert_addresses_batch(data: BatchInsert):
+    """Insert multiple addresses in batch (supports both single and multiple)"""
     try:
-        # Use address as mother_address if not provided
-        mother_addr = data.mother_address if data.mother_address else data.address
+        # Generate unique batch ID
+        batch_id = generate_batch_id()
         
-        # Start background task to fetch Solana data and update database
-        asyncio.create_task(process_address_insert(data.address, data.indicator, mother_addr))
+        # Validate input
+        total_addresses = len(data.good or []) + len(data.bad or [])
+        if total_addresses == 0:
+            raise HTTPException(status_code=400, detail="No addresses provided")
         
-        return {"message": "Address submitted for processing", "status": "pending"}
+        # Validate individual addresses and prepare results
+        good_results = []
+        bad_results = []
+        valid_count = 0
+        invalid_count = 0
+        
+        # Validate good addresses
+        if data.good:
+            for item in data.good:
+                is_valid, validation_msg = validate_solana_address(item.address)
+                if is_valid:
+                    good_results.append({
+                        "address": item.address,
+                        "status": "queued",
+                        "mother_address": item.mother_address or item.address,
+                        "validation": "valid"
+                    })
+                    valid_count += 1
+                else:
+                    good_results.append({
+                        "address": item.address,
+                        "status": "skipped",
+                        "mother_address": None,
+                        "validation": "invalid",
+                        "error": validation_msg
+                    })
+                    invalid_count += 1
+        
+        # Validate bad addresses
+        if data.bad:
+            for item in data.bad:
+                is_valid, validation_msg = validate_solana_address(item.address)
+                if is_valid:
+                    bad_results.append({
+                        "address": item.address,
+                        "status": "queued",
+                        "mother_address": item.mother_address or item.address,
+                        "validation": "valid"
+                    })
+                    valid_count += 1
+                else:
+                    bad_results.append({
+                        "address": item.address,
+                        "status": "skipped", 
+                        "mother_address": None,
+                        "validation": "invalid",
+                        "error": validation_msg
+                    })
+                    invalid_count += 1
+        
+        # Start background processing for valid addresses
+        if valid_count > 0:
+            asyncio.create_task(process_batch_addresses(data, batch_id))
+        
+        # Prepare response
+        response = {
+            "batch_id": batch_id,
+            "summary": {
+                "total_submitted": total_addresses,
+                "total_valid": valid_count,
+                "total_invalid": invalid_count,
+                "good_count": len(data.good or []),
+                "bad_count": len(data.bad or []),
+                "processing_status": "in_progress" if valid_count > 0 else "completed"
+            },
+            "results": {
+                "good": good_results,
+                "bad": bad_results
+            },
+            "processing_info": {
+                "estimated_completion": f"{valid_count * 2}-{valid_count * 4} seconds",
+                "background_tasks": valid_count
+            }
+        }
+        
+        print(f"🚀 Batch {batch_id} submitted: {valid_count} valid, {invalid_count} invalid")
+        return response
+        
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-async def process_address_insert(address: str, indicator: str, mother_address: str):
-    """Background task to process address insertion with upsert logic"""
+# Legacy single address endpoint (for backward compatibility)
+@app.post("/api/addresses")
+async def insert_address(data: AddressInsert):
+    """Insert single address (legacy endpoint - redirects to batch)"""
     try:
-        # Fetch Solana data
-        balance, last_active_time, last_transaction = await fetch_solana_data(address)
+        # Convert single address to batch format
+        batch_data = BatchInsert()
         
-        # Update database with upsert logic
-        conn = sqlite3.connect(DATABASE_PATH)
-        cursor = conn.cursor()
+        address_item = BatchAddressItem(
+            address=data.address,
+            mother_address=data.mother_address
+        )
         
-        # Check if record exists
-        cursor.execute("SELECT id FROM transaction_log WHERE address = ?", (address,))
-        existing_record = cursor.fetchone()
-        
-        if existing_record:
-            # Update existing record
-            cursor.execute('''
-                UPDATE transaction_log 
-                SET last_active_time = ?, indicator = ?, current_money = ?, 
-                    mother_address = ?, last_transaction = ?, updated_at = ?, status = ?
-                WHERE address = ?
-            ''', (last_active_time, indicator, balance, mother_address, last_transaction, 
-                  datetime.now().isoformat(), True, address))
-            
-            print(f"✅ Updated existing record for address: {address}")
-            print(f"   💰 Balance: {balance} SOL")
-            print(f"   🔗 Mother address: {mother_address}")
+        if data.indicator.lower() == "good":
+            batch_data.good = [address_item]
         else:
-            # Insert new record
-            cursor.execute('''
-                INSERT INTO transaction_log 
-                (address, last_active_time, indicator, current_money, status, mother_address, last_transaction, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (address, last_active_time, indicator, balance, True, mother_address, last_transaction, datetime.now().isoformat()))
-            
-            print(f"✅ Inserted new record for address: {address}")
-            print(f"   💰 Balance: {balance} SOL") 
-            print(f"   🔗 Mother address: {mother_address}")
+            batch_data.bad = [address_item]
         
-        conn.commit()
-        conn.close()
+        # Use batch endpoint
+        return await insert_addresses_batch(batch_data)
         
     except Exception as e:
-        print(f"❌ Error processing address {address}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# Old function removed - now using unified batch processing
 
 @app.get("/api/addresses", response_model=PaginatedResponse)
 async def get_addresses(
