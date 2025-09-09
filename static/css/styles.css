@@ -664,7 +664,19 @@ body {
     overflow-wrap: break-word;
     white-space: normal;
     user-select: text;
-    cursor: text;
+    cursor: pointer;
+    background: rgba(74, 144, 226, 0.1);
+    padding: 6px 10px;
+    border-radius: 6px;
+    transition: all 0.2s ease;
+    border: 1px solid transparent;
+}
+
+.address-display:hover {
+    background: rgba(74, 144, 226, 0.2);
+    border: 1px solid rgba(74, 144, 226, 0.3);
+    transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .balance-display {

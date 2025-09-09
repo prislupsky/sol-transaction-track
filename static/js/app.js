@@ -304,11 +304,11 @@ function renderTable(data) {
         }
         
         row.innerHTML = `
-            <td>
-                <div class="address-display" title="${record.address}">
-                    ${record.address}
-                </div>
-            </td>
+                <td>
+                    <div class="address-display" title="Click to copy: ${record.address}" onclick="copyToClipboard('${record.address}', 'address')">
+                        ${record.address}
+                    </div>
+                </td>
             <td>${record.last_active_time}</td>
             <td>
                 <span class="indicator-badge ${record.indicator.toLowerCase()}">
@@ -321,11 +321,11 @@ function renderTable(data) {
                 </span>
             </td>
             <td>${transactionInfo}</td>
-            <td>
-                <div class="address-display" title="${record.mother_address}">
-                    ${record.mother_address}
-                </div>
-            </td>
+                <td>
+                    <div class="address-display" title="Click to copy: ${record.mother_address}" onclick="copyToClipboard('${record.mother_address}', 'mother address')">
+                        ${record.mother_address}
+                    </div>
+                </td>
             <td>
                 <div class="inline-action-buttons">
                     <button class="inline-action-btn inline-solscan-btn" onclick="openSolscan('${record.address}')" title="Open in SolScan">
@@ -639,7 +639,35 @@ function setupDropdowns() {
     });
 }
 
+// Copy to clipboard function
+async function copyToClipboard(text, type) {
+    try {
+        await navigator.clipboard.writeText(text);
+        showNotification(`${type} copied to clipboard!`, 'success');
+    } catch (err) {
+        // Fallback for older browsers
+        const textArea = document.createElement('textarea');
+        textArea.value = text;
+        textArea.style.position = 'fixed';
+        textArea.style.left = '-999999px';
+        textArea.style.top = '-999999px';
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        
+        try {
+            document.execCommand('copy');
+            showNotification(`${type} copied to clipboard!`, 'success');
+        } catch (err) {
+            showNotification(`Failed to copy ${type}`, 'error');
+        }
+        
+        document.body.removeChild(textArea);
+    }
+}
+
 // Global functions for inline buttons
 window.openSolscan = openSolscan;
 window.openGmgn = openGmgn;
 window.deleteRecord = deleteRecord;
+window.copyToClipboard = copyToClipboard;
