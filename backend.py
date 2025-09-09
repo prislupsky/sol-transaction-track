@@ -18,8 +18,116 @@ import uuid
 DATABASE_PATH = "transaction_log.db"
 CONFIG_FILE = ".config"
 
+# QuickNode Configuration
+QUICKNODE_CONFIG = {
+    "endpoint": "https://lingering-boldest-theorem.solana-mainnet.quiknode.pro/682ea80525f984f6d587fdd9dd4f0ced8a75ae95/",
+    "rate_limit": 10,          # requests per second (safe buffer)
+    "timeout": 5,              # seconds
+    "retry_attempts": 3,
+    "retry_delay": 1           # seconds between retries
+}
+
+REFRESH_INTERVALS = {
+    "new_address": 0,          # Immediate
+    "active_address": 900,     # 15 minutes
+    "inactive_address": 14400, # 4 hours  
+    "ui_cache": 30,           # 30 seconds for UI
+    "background_cycle": 60     # Check queue every minute
+}
+
+CACHE_DURATIONS = {
+    "balance_active": 120,     # 2 minutes for active addresses
+    "balance_inactive": 14400, # 4 hours for inactive addresses
+    "transaction_active": 600, # 10 minutes for active addresses
+    "transaction_inactive": 86400, # 24 hours for inactive addresses
+    "error_retry": 30          # 30 seconds for error responses
+}
+
 # Global whitelist set
 ALLOWED_IPS: Set[str] = set()
+
+# Global rate limiting and queue
+import asyncio
+from collections import deque
+import time
+
+# Rate limiter and queue system
+last_api_call = 0
+api_call_count = 0
+api_call_timestamps = deque()
+processing_queue = asyncio.Queue()
+
+async def rate_limited_api_call():
+    """Ensure we don't exceed 10 requests per second"""
+    global last_api_call, api_call_count, api_call_timestamps
+    
+    current_time = time.time()
+    
+    # Remove timestamps older than 1 second
+    while api_call_timestamps and current_time - api_call_timestamps[0] > 1.0:
+        api_call_timestamps.popleft()
+    
+    # If we have 10 calls in the last second, wait
+    if len(api_call_timestamps) >= QUICKNODE_CONFIG["rate_limit"]:
+        wait_time = 1.0 - (current_time - api_call_timestamps[0])
+        if wait_time > 0:
+            print(f"   ⏳ Rate limit: waiting {wait_time:.2f}s")
+            await asyncio.sleep(wait_time)
+    
+    # Record this API call
+    api_call_timestamps.append(current_time)
+    last_api_call = current_time
+
+def is_cache_valid(last_fetch: str, cache_expires: str) -> bool:
+    """Check if cached data is still valid"""
+    if not last_fetch or not cache_expires:
+        return False
+    
+    try:
+        expires_dt = datetime.fromisoformat(cache_expires)
+        return datetime.now() < expires_dt
+    except:
+        return False
+
+def calculate_cache_expiry(activity_level: str, data_type: str) -> str:
+    """Calculate when cache should expire based on activity level"""
+    now = datetime.now()
+    
+    if data_type == "balance":
+        if activity_level == "active":
+            expires = now + timedelta(seconds=CACHE_DURATIONS["balance_active"])
+        else:
+            expires = now + timedelta(seconds=CACHE_DURATIONS["balance_inactive"])
+    else:  # transaction
+        if activity_level == "active":
+            expires = now + timedelta(seconds=CACHE_DURATIONS["transaction_active"])
+        else:
+            expires = now + timedelta(seconds=CACHE_DURATIONS["transaction_inactive"])
+    
+    return expires.isoformat()
+
+def determine_activity_level(last_active_time: str) -> str:
+    """Determine address activity level based on last transaction"""
+    if not last_active_time or last_active_time in ["Never", "No recent activity", "API Error"]:
+        return "dead"
+    
+    try:
+        # Parse the time format "09/08 23:37:01"
+        current_year = datetime.now().year
+        last_tx_str = f"{current_year}/{last_active_time}"
+        last_tx_dt = datetime.strptime(last_tx_str, "%Y/%m/%d %H:%M:%S")
+        days_ago = (datetime.now() - last_tx_dt).days
+        
+        if days_ago <= 7:
+            return "active"
+        elif days_ago <= 30:
+            return "moderate"
+        elif days_ago <= 90:
+            return "inactive"
+        else:
+            return "dead"
+    except:
+        return "unknown"
 
 def load_ip_whitelist():
     """Load IP whitelist from .config file"""
@@ -110,6 +218,7 @@ def init_database():
     conn = sqlite3.connect(DATABASE_PATH)
     cursor = conn.cursor()
     
+    # Create table if not exists
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS transaction_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,6 +233,25 @@ def init_database():
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    
+    # Add new columns if they don't exist (for existing databases)
+    new_columns = [
+        ("last_api_fetch", "TIMESTAMP"),
+        ("api_fetch_status", "TEXT DEFAULT 'pending'"),
+        ("cache_expires", "TIMESTAMP"),
+        ("activity_level", "TEXT DEFAULT 'unknown'"),
+        ("api_credits_used", "INTEGER DEFAULT 0")
+    ]
+    
+    for column_name, column_def in new_columns:
+        try:
+            cursor.execute(f"ALTER TABLE transaction_log ADD COLUMN {column_name} {column_def}")
+            print(f"✅ Added column: {column_name}")
+        except sqlite3.OperationalError as e:
+            if "duplicate column name" in str(e).lower():
+                print(f"   ℹ️  Column {column_name} already exists")
+            else:
+                print(f"   ❌ Error adding column {column_name}: {e}")
     
     conn.commit()
     conn.close()
@@ -174,20 +302,91 @@ class PaginatedResponse(BaseModel):
     page_size: int
     total_pages: int
 
-# Solana API integration (using official Solana RPC API)
-async def fetch_solana_data(address: str) -> tuple:
-    """Fetch balance and last transaction data for a Solana address using official RPC API"""
+# Smart caching system
+async def get_cached_data(address: str) -> Optional[tuple]:
+    """Get cached data if valid, otherwise return None"""
+    try:
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT last_active_time, current_money, last_transaction, 
+                   last_api_fetch, cache_expires, activity_level, api_fetch_status
+            FROM transaction_log 
+            WHERE address = ? AND status = 1
+        ''', (address,))
+        
+        result = cursor.fetchone()
+        conn.close()
+        
+        if result:
+            last_active_time, current_money, last_transaction, last_api_fetch, cache_expires, activity_level, api_fetch_status = result
+            
+            # Check if cache is still valid
+            if is_cache_valid(last_api_fetch, cache_expires):
+                print(f"   💾 Using cached data for {address[:20]}... (expires: {cache_expires})")
+                return current_money, last_active_time, last_transaction
+        
+        return None
+        
+    except Exception as e:
+        print(f"   ❌ Cache check error: {e}")
+        return None
+
+async def save_to_cache(address: str, balance: float, last_active_time: str, 
+                       last_transaction: str, activity_level: str, credits_used: int):
+    """Save fetched data to cache with expiration"""
+    try:
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        now = datetime.now().isoformat()
+        cache_expires = calculate_cache_expiry(activity_level, "balance")
+        
+        # Update existing record with cache info
+        cursor.execute('''
+            UPDATE transaction_log 
+            SET current_money = ?, last_active_time = ?, last_transaction = ?,
+                last_api_fetch = ?, cache_expires = ?, activity_level = ?,
+                api_fetch_status = 'success', api_credits_used = api_credits_used + ?,
+                updated_at = ?
+            WHERE address = ?
+        ''', (balance, last_active_time, last_transaction, now, cache_expires, 
+              activity_level, credits_used, now, address))
+        
+        conn.commit()
+        conn.close()
+        
+        print(f"   💾 Cached data for {address[:20]}... (expires: {cache_expires})")
+        
+    except Exception as e:
+        print(f"   ❌ Cache save error: {e}")
+
+# Improved Solana API integration with QuickNode and caching
+async def fetch_solana_data(address: str, force_refresh: bool = False) -> tuple:
+    """Fetch balance and last transaction data with smart caching"""
     try:
         # Validate Solana address format
         if not is_valid_solana_address(address):
-            print(f"Invalid Solana address format: {address}")
+            print(f"❌ Invalid Solana address format: {address}")
             return create_fallback_data("Invalid address format")
         
-        async with aiohttp.ClientSession() as session:
-            rpc_url = "https://api.mainnet-beta.solana.com"
-            headers = {
-                'Content-Type': 'application/json',
-            }
+        # Check cache first (unless force refresh)
+        if not force_refresh:
+            cached_data = await get_cached_data(address)
+            if cached_data:
+                return cached_data
+        
+        print(f"🔍 Fetching fresh data for {address[:20]}... (QuickNode API)")
+        
+        # Rate limiting before API call
+        await rate_limited_api_call()
+        
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=QUICKNODE_CONFIG["timeout"])) as session:
+            rpc_url = QUICKNODE_CONFIG["endpoint"]
+            headers = {'Content-Type': 'application/json'}
+            
+            print(f"🔍 Fetching data for address: {address[:20]}...")
             
             # Get account balance
             balance_payload = {
@@ -203,12 +402,15 @@ async def fetch_solana_data(address: str) -> tuple:
                     data = await response.json()
                     if 'result' in data and 'value' in data['result']:
                         balance = data['result']['value'] / 1000000000  # Convert lamports to SOL
+                        print(f"   💰 Balance: {balance:.9f} SOL")
                     else:
-                        print(f"Balance API error: {data}")
+                        print(f"   ❌ Balance API error: {data}")
+                        return create_fallback_data("Balance API error")
                 else:
-                    print(f"Balance request failed with status: {response.status}")
+                    print(f"   ❌ Balance request failed with status: {response.status}")
+                    return create_fallback_data("Balance request failed")
             
-            # Get transaction signatures (last 1)
+            # Get transaction signatures (last 10 to find meaningful transactions)
             signatures_payload = {
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -216,7 +418,8 @@ async def fetch_solana_data(address: str) -> tuple:
                 "params": [
                     address,
                     {
-                        "limit": 1
+                        "limit": 10,
+                        "commitment": "confirmed"
                     }
                 ]
             }
@@ -225,51 +428,243 @@ async def fetch_solana_data(address: str) -> tuple:
                 if response.status == 200:
                     sig_data = await response.json()
                     
-                    if 'result' in sig_data and len(sig_data['result']) > 0:
-                        last_signature = sig_data['result'][0]
+                    if 'result' in sig_data and isinstance(sig_data['result'], list):
+                        signatures = sig_data['result']
+                        print(f"   📋 Found {len(signatures)} total transactions")
                         
-                        # Get transaction details
-                        tx_payload = {
-                            "jsonrpc": "2.0",
-                            "id": 3,
-                            "method": "getTransaction",
-                            "params": [
-                                last_signature['signature'],
-                                {
-                                    "encoding": "json",
-                                    "maxSupportedTransactionVersion": 0
-                                }
-                            ]
-                        }
-                        
-                        async with session.post(rpc_url, json=tx_payload, headers=headers) as tx_response:
-                            if tx_response.status == 200:
-                                tx_data = await tx_response.json()
-                                
-                                if 'result' in tx_data and tx_data['result']:
-                                    return parse_transaction_data(tx_data['result'], last_signature, address, balance)
+                        if len(signatures) > 0:
+                            # Find the most recent MEANINGFUL transaction (skip system/fee transactions)
+                            meaningful_transaction = None
+                            
+                            for sig_info in signatures:
+                                # Check if transaction was successful
+                                if sig_info.get('err') is None:
+                                    # Check transaction age
+                                    block_time = sig_info.get('blockTime')
+                                    if block_time:
+                                        tx_datetime = datetime.fromtimestamp(block_time)
+                                        days_ago = (datetime.now() - tx_datetime).days
+                                        
+                                        print(f"   🔍 Checking transaction from {tx_datetime.strftime('%m/%d %H:%M:%S')} ({days_ago} days ago)")
+                                        
+                                        # Only consider recent transactions
+                                        if days_ago <= 30:
+                                            # Pre-check if this transaction is meaningful
+                                            is_meaningful = await is_transaction_meaningful(session, sig_info, address, rpc_url, headers)
+                                            
+                                            if is_meaningful:
+                                                meaningful_transaction = sig_info
+                                                print(f"   ✅ Found meaningful transaction: {tx_datetime.strftime('%m/%d %H:%M:%S')}")
+                                                break
+                                            else:
+                                                print(f"   ⏭️  Skipping system/fee transaction")
+                                        else:
+                                            print(f"   ⏳ Skipping old transaction ({days_ago} days)")
                                 else:
-                                    print(f"Transaction details error: {tx_data}")
-                                    return create_fallback_data("Transaction parse error", balance)
+                                    print(f"   ❌ Skipping failed transaction")
+                            
+                            if meaningful_transaction:
+                                # Get detailed transaction data for the meaningful transaction
+                                result = await get_transaction_details(session, meaningful_transaction, address, balance, rpc_url, headers)
+                                
+                                # Save successful fetch to cache
+                                if result:
+                                    activity_level = determine_activity_level(result[1])
+                                    await save_to_cache(address, result[0], result[1], result[2], activity_level, len(signatures) + 2)
+                                
+                                return result
                             else:
-                                print(f"Transaction request failed with status: {tx_response.status}")
-                                return create_fallback_data("Transaction API error", balance)
+                                print(f"   ℹ️  No meaningful transactions found - only system/fee transactions")
+                                formatted_time = "No meaningful activity"
+                                tx_info = {
+                                    "is_sent": False,
+                                    "amount": 0.0,
+                                    "counterpart_address": "No meaningful transactions"
+                                }
+                                # Cache this result to avoid repeated API calls
+                                activity_level = "inactive"
+                                await save_to_cache(address, balance, formatted_time, json.dumps(tx_info), activity_level, len(signatures) + 1)
+                                return balance, formatted_time, json.dumps(tx_info)
+                        else:
+                            print(f"   ℹ️  No transactions found - new/unused address")
+                            formatted_time = "Never"
+                            tx_info = {
+                                "is_sent": False,
+                                "amount": 0.0,
+                                "counterpart_address": "No transactions"
+                            }
+                            return balance, formatted_time, json.dumps(tx_info)
                     else:
-                        # No transactions found
-                        formatted_time = datetime.now().strftime("%m/%d %H:%M:%S")
-                        tx_info = {
-                            "is_sent": False,
-                            "amount": 0.0,
-                            "counterpart_address": "No transactions"
-                        }
-                        return balance, formatted_time, json.dumps(tx_info)
+                        print(f"   ❌ Invalid signatures response: {sig_data}")
+                        return create_fallback_data("Invalid signatures response", balance)
                 else:
-                    print(f"Signatures request failed with status: {response.status}")
-                    return create_fallback_data("Signatures API error", balance)
+                    print(f"   ❌ Signatures request failed with status: {response.status}")
+                    balance, fallback_time, fallback_tx = create_fallback_data("Signatures API error", balance)
                     
+                    # Save error to cache with short expiry
+                    activity_level = "unknown"
+                    await save_error_to_cache(address, balance, fallback_time, fallback_tx, "api_error", 1)
+                    return balance, fallback_time, fallback_tx
+                    
+    except asyncio.TimeoutError:
+        print(f"   ⏰ Request timeout for address: {address[:20]}...")
+        balance, fallback_time, fallback_tx = create_fallback_data("Request timeout")
+        await save_error_to_cache(address, balance, fallback_time, fallback_tx, "timeout", 1)
+        return balance, fallback_time, fallback_tx
     except Exception as e:
-        print(f"Error fetching Solana data: {e}")
-        return create_fallback_data(f"Exception: {str(e)}")
+        print(f"   ❌ Error fetching Solana data: {e}")
+        balance, fallback_time, fallback_tx = create_fallback_data(f"Exception: {str(e)}")
+        await save_error_to_cache(address, balance, fallback_time, fallback_tx, "exception", 1)
+        return balance, fallback_time, fallback_tx
+
+async def save_error_to_cache(address: str, balance: float, last_active_time: str, 
+                             last_transaction: str, error_type: str, credits_used: int):
+    """Save error state to cache with short expiry for retry"""
+    try:
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        now = datetime.now()
+        # Short cache expiry for errors (30 seconds)
+        cache_expires = (now + timedelta(seconds=CACHE_DURATIONS["error_retry"])).isoformat()
+        
+        cursor.execute('''
+            UPDATE transaction_log 
+            SET last_api_fetch = ?, cache_expires = ?, api_fetch_status = ?,
+                api_credits_used = api_credits_used + ?, updated_at = ?
+            WHERE address = ?
+        ''', (now.isoformat(), cache_expires, error_type, credits_used, now.isoformat(), address))
+        
+        conn.commit()
+        conn.close()
+        
+    except Exception as e:
+        print(f"   ❌ Error cache save failed: {e}")
+
+async def is_transaction_meaningful(session, signature_info, address, rpc_url, headers) -> bool:
+    """Quick check if transaction is meaningful without full parsing"""
+    try:
+        signature = signature_info['signature']
+        
+        # Get transaction details for quick analysis
+        tx_payload = {
+            "jsonrpc": "2.0",
+            "id": 999,
+            "method": "getTransaction",
+            "params": [
+                signature,
+                {"encoding": "json", "maxSupportedTransactionVersion": 0}
+            ]
+        }
+        
+        await rate_limited_api_call()  # Rate limiting
+        
+        async with session.post(rpc_url, json=tx_payload, headers=headers) as tx_response:
+            if tx_response.status == 200:
+                tx_data = await tx_response.json()
+                
+                if 'result' in tx_data and tx_data['result']:
+                    result = tx_data['result']
+                    meta = result.get('meta', {})
+                    
+                    # Check if transaction failed
+                    if meta.get('err'):
+                        return False
+                    
+                    # Check balance changes
+                    pre_balances = meta.get('preBalances', [])
+                    post_balances = meta.get('postBalances', [])
+                    account_keys = result.get('transaction', {}).get('message', {}).get('accountKeys', [])
+                    
+                    # Find our address in the account keys
+                    address_index = -1
+                    for i, acc in enumerate(account_keys):
+                        if acc == address:
+                            address_index = i
+                            break
+                    
+                    if address_index != -1 and address_index < len(pre_balances) and address_index < len(post_balances):
+                        # Calculate balance change
+                        pre_balance = pre_balances[address_index]
+                        post_balance = post_balances[address_index]
+                        balance_change = abs(post_balance - pre_balance)
+                        amount_sol = balance_change / 1000000000
+                        
+                        # Only consider meaningful amounts (> 0.001 SOL)
+                        if amount_sol >= 0.001:
+                            print(f"   ✅ Meaningful transaction found: {amount_sol:.6f} SOL")
+                            return True
+                        else:
+                            print(f"   ⏭️  System/fee transaction: {amount_sol:.9f} SOL")
+                            return False
+                    
+                    return False
+                else:
+                    return False
+            else:
+                print(f"   ❌ Quick transaction check failed: {tx_response.status}")
+                return False
+                
+    except Exception as e:
+        print(f"   ❌ Error in meaningful transaction check: {e}")
+        return False
+
+async def get_transaction_details(session, signature_info, address, balance, rpc_url, headers):
+    """Get detailed transaction information"""
+    try:
+        signature = signature_info['signature']
+        block_time = signature_info.get('blockTime', 0)
+        
+        # Format timestamp
+        if block_time:
+            dt = datetime.fromtimestamp(block_time)
+            formatted_time = dt.strftime("%m/%d %H:%M:%S")
+        else:
+            formatted_time = datetime.now().strftime("%m/%d %H:%M:%S")
+        
+        # Get transaction details
+        tx_payload = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "getTransaction",
+            "params": [
+                signature,
+                {"encoding": "json", "maxSupportedTransactionVersion": 0}
+            ]
+        }
+        
+        async with session.post(rpc_url, json=tx_payload, headers=headers) as tx_response:
+            if tx_response.status == 200:
+                tx_data = await tx_response.json()
+                
+                if 'result' in tx_data and tx_data['result']:
+                    return parse_transaction_data_improved(tx_data['result'], signature_info, address, balance)
+                else:
+                    print(f"   ❌ Transaction details not found: {tx_data}")
+                    # Return basic info without details
+                    tx_info = {
+                        "is_sent": False,
+                        "amount": 0.0,
+                        "counterpart_address": "Transaction details unavailable"
+                    }
+                    return balance, formatted_time, json.dumps(tx_info)
+            else:
+                print(f"   ❌ Transaction details request failed: {tx_response.status}")
+                tx_info = {
+                    "is_sent": False,
+                    "amount": 0.0,
+                    "counterpart_address": "API error"
+                }
+                return balance, formatted_time, json.dumps(tx_info)
+                
+    except Exception as e:
+        print(f"   ❌ Error getting transaction details: {e}")
+        tx_info = {
+            "is_sent": False,
+            "amount": 0.0,
+            "counterpart_address": f"Error: {str(e)}"
+        }
+        return balance, formatted_time, json.dumps(tx_info)
 
 def is_valid_solana_address(address: str) -> bool:
     """Validate Solana address format"""
@@ -283,8 +678,8 @@ def is_valid_solana_address(address: str) -> bool:
     except Exception:
         return False
 
-def parse_transaction_data(tx_result: dict, signature_info: dict, address: str, balance: float) -> tuple:
-    """Parse transaction data from Solana RPC response"""
+def parse_transaction_data_improved(tx_result: dict, signature_info: dict, address: str, balance: float) -> tuple:
+    """Parse transaction data from Solana RPC response with improved accuracy"""
     try:
         # Get timestamp
         block_time = signature_info.get('blockTime', 0)
@@ -294,11 +689,27 @@ def parse_transaction_data(tx_result: dict, signature_info: dict, address: str, 
         else:
             formatted_time = datetime.now().strftime("%m/%d %H:%M:%S")
         
-        # Parse transaction for amount and direction
+        print(f"   🔍 Parsing transaction from {formatted_time}")
+        
+        # Parse transaction metadata
         meta = tx_result.get('meta', {})
+        
+        # Check if transaction was successful
+        if meta.get('err'):
+            print(f"   ❌ Transaction failed: {meta['err']}")
+            tx_info = {
+                "is_sent": False,
+                "amount": 0.0,
+                "counterpart_address": "Failed transaction"
+            }
+            return balance, formatted_time, json.dumps(tx_info)
+        
+        # Get balance changes
         pre_balances = meta.get('preBalances', [])
         post_balances = meta.get('postBalances', [])
         account_keys = tx_result.get('transaction', {}).get('message', {}).get('accountKeys', [])
+        
+        print(f"   📊 Transaction has {len(account_keys)} accounts, {len(pre_balances)} balance changes")
         
         # Find our address in the account keys
         address_index = -1
@@ -307,12 +718,17 @@ def parse_transaction_data(tx_result: dict, signature_info: dict, address: str, 
                 address_index = i
                 break
         
-        amount = 0.0
-        is_sent = False
-        counterpart_address = "Unknown"
+        if address_index == -1:
+            print(f"   ⚠️  Address not found in transaction accounts")
+            tx_info = {
+                "is_sent": False,
+                "amount": 0.0,
+                "counterpart_address": "Address not in transaction"
+            }
+            return balance, formatted_time, json.dumps(tx_info)
         
-        if address_index != -1 and address_index < len(pre_balances) and address_index < len(post_balances):
-            # Calculate balance change
+        # Calculate actual balance change for our address
+        if address_index < len(pre_balances) and address_index < len(post_balances):
             pre_balance = pre_balances[address_index]
             post_balance = post_balances[address_index]
             balance_change = post_balance - pre_balance
@@ -320,22 +736,36 @@ def parse_transaction_data(tx_result: dict, signature_info: dict, address: str, 
             amount = abs(balance_change) / 1000000000  # Convert lamports to SOL
             is_sent = balance_change < 0
             
-            # Try to find counterpart address
-            if len(account_keys) > 1:
-                # Get the other account that's not our address
-                for acc in account_keys:
-                    if acc != address:
-                        counterpart_address = acc
+            print(f"   💰 Balance change: {balance_change} lamports ({amount:.9f} SOL)")
+            print(f"   📤 Direction: {'Sent' if is_sent else 'Received'}")
+            
+            # Since we pre-filtered for meaningful transactions, this should be significant
+            print(f"   💰 Meaningful transaction: {amount:.6f} SOL")
+            
+            # Find counterpart address (the other main account in the transaction)
+            counterpart_address = "Unknown"
+            
+            # Look for other accounts that had significant balance changes
+            for i, (pre, post) in enumerate(zip(pre_balances, post_balances)):
+                if i != address_index and abs(post - pre) > 1000:  # More than 1000 lamports change
+                    if i < len(account_keys):
+                        counterpart_address = account_keys[i]
+                        print(f"   🔗 Found counterpart: {counterpart_address[:20]}...")
                         break
-        
-        # If we couldn't parse the transaction, use signature info
-        if amount == 0.0:
-            # Use signature error info if available
-            if signature_info.get('err'):
-                counterpart_address = "Failed transaction"
-            else:
-                counterpart_address = "System transaction"
-                amount = 0.001  # Small default amount for system transactions
+            
+            if counterpart_address == "Unknown":
+                # For meaningful transactions without clear counterpart
+                counterpart_address = "DeFi/Program interaction"
+            
+            # If no meaningful balance change detected
+            if amount == 0.0:
+                print(f"   ℹ️  No balance change detected - program interaction")
+                counterpart_address = "Program interaction"
+        else:
+            print(f"   ❌ Balance data incomplete")
+            amount = 0.0
+            is_sent = False
+            counterpart_address = "Data incomplete"
         
         tx_info = {
             "is_sent": is_sent,
@@ -343,23 +773,27 @@ def parse_transaction_data(tx_result: dict, signature_info: dict, address: str, 
             "counterpart_address": counterpart_address
         }
         
+        print(f"   ✅ Transaction parsed: {amount:.9f} SOL {'sent to' if is_sent else 'received from'} {counterpart_address[:20]}...")
+        
+        # Determine activity level and save to cache
+        activity_level = determine_activity_level(formatted_time)
+        # Note: Cache saving will be handled by the calling function
+        
         return balance, formatted_time, json.dumps(tx_info)
         
     except Exception as e:
-        print(f"Error parsing transaction: {e}")
+        print(f"   ❌ Error parsing transaction: {e}")
         return create_fallback_data("Parse error", balance)
 
 def create_fallback_data(reason: str, balance: float = 0.0) -> tuple:
     """Create fallback data when API calls fail"""
-    formatted_time = datetime.now().strftime("%m/%d %H:%M:%S")
+    formatted_time = "API Error"
     tx_info = {
-        "is_sent": True,
-        "amount": 1.25,
-        "counterpart_address": f"Demo - {reason}"
+        "is_sent": False,
+        "amount": 0.0,
+        "counterpart_address": f"Error: {reason}"
     }
-    # Use demo balance if no balance provided
-    demo_balance = balance if balance > 0 else 5.42
-    return demo_balance, formatted_time, json.dumps(tx_info)
+    return balance, formatted_time, json.dumps(tx_info)
 
 # Batch processing functions
 
@@ -470,16 +904,89 @@ async def process_single_address(address: str, indicator: str, mother_address: O
             "error": str(e)
         }
 
+# Background worker system
+background_worker_task = None
+
+async def background_worker():
+    """Background worker to process addresses and refresh data"""
+    print("🔄 Background worker started")
+    
+    while True:
+        try:
+            # Get addresses that need updating
+            conn = sqlite3.connect(DATABASE_PATH)
+            cursor = conn.cursor()
+            
+            # Find addresses with expired cache or never fetched
+            now = datetime.now().isoformat()
+            cursor.execute('''
+                SELECT address, activity_level, last_api_fetch, cache_expires
+                FROM transaction_log 
+                WHERE status = 1 AND (
+                    cache_expires IS NULL OR 
+                    cache_expires < ? OR
+                    last_api_fetch IS NULL
+                )
+                ORDER BY 
+                    CASE activity_level 
+                        WHEN 'active' THEN 1
+                        WHEN 'moderate' THEN 2  
+                        WHEN 'inactive' THEN 3
+                        ELSE 4
+                    END,
+                    last_api_fetch ASC
+                LIMIT 5
+            ''', (now,))
+            
+            addresses_to_update = cursor.fetchall()
+            conn.close()
+            
+            if addresses_to_update:
+                print(f"🔄 Background updating {len(addresses_to_update)} addresses...")
+                
+                for address, activity_level, last_fetch, cache_expires in addresses_to_update:
+                    try:
+                        # Force refresh for background updates
+                        await fetch_solana_data(address, force_refresh=True)
+                        
+                        # Rate limiting between addresses
+                        await asyncio.sleep(0.1)  # 100ms delay = max 10 req/sec
+                        
+                    except Exception as e:
+                        print(f"   ❌ Background update failed for {address[:20]}...: {e}")
+                        continue
+            
+            # Sleep before next cycle
+            await asyncio.sleep(REFRESH_INTERVALS["background_cycle"])
+            
+        except Exception as e:
+            print(f"❌ Background worker error: {e}")
+            await asyncio.sleep(60)  # Wait 1 minute before retrying
+
 # Lifespan event handler (replaces deprecated on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global background_worker_task
+    
     # Startup
     init_database()
     print("🚀 Database initialized successfully")
     load_ip_whitelist()
     print("🛡️  IP whitelist loaded successfully")
+    
+    # Start background worker
+    background_worker_task = asyncio.create_task(background_worker())
+    print("🔄 Background worker started")
+    
     yield
-    # Shutdown (if needed)
+    
+    # Shutdown
+    if background_worker_task:
+        background_worker_task.cancel()
+        try:
+            await background_worker_task
+        except asyncio.CancelledError:
+            pass
     print("🔒 Application shutting down")
 
 # Initialize FastAPI app with lifespan
@@ -540,6 +1047,56 @@ async def get_whitelist_status():
         "count": len(ALLOWED_IPS),
         "config_file": CONFIG_FILE
     }
+
+@app.get("/api/admin/api-usage")
+async def get_api_usage():
+    """Get QuickNode API usage statistics"""
+    try:
+        conn = sqlite3.connect(DATABASE_PATH)
+        cursor = conn.cursor()
+        
+        # Get total credits used
+        cursor.execute("SELECT SUM(api_credits_used) FROM transaction_log WHERE status = 1")
+        total_credits = cursor.fetchone()[0] or 0
+        
+        # Get usage by activity level
+        cursor.execute('''
+            SELECT activity_level, COUNT(*), SUM(api_credits_used), AVG(api_credits_used)
+            FROM transaction_log 
+            WHERE status = 1
+            GROUP BY activity_level
+        ''')
+        usage_by_activity = cursor.fetchall()
+        
+        # Get cache hit rate
+        cursor.execute("SELECT api_fetch_status, COUNT(*) FROM transaction_log WHERE status = 1 GROUP BY api_fetch_status")
+        cache_stats = cursor.fetchall()
+        
+        conn.close()
+        
+        return {
+            "quicknode_endpoint": QUICKNODE_CONFIG["endpoint"][:50] + "...",
+            "rate_limit": QUICKNODE_CONFIG["rate_limit"],
+            "total_credits_used": total_credits,
+            "monthly_limit": 10000000,
+            "usage_percentage": (total_credits / 10000000) * 100,
+            "usage_by_activity": [
+                {
+                    "activity_level": row[0],
+                    "address_count": row[1],
+                    "credits_used": row[2],
+                    "avg_credits_per_address": row[3]
+                } for row in usage_by_activity
+            ],
+            "cache_statistics": [
+                {"status": row[0], "count": row[1]} for row in cache_stats
+            ],
+            "refresh_intervals": REFRESH_INTERVALS,
+            "cache_durations": CACHE_DURATIONS
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/test-address/{address}")
 async def test_address(address: str):
